@@ -1,4 +1,0 @@
-C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/Playground.dir
-C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/CopyAtlasRuntime.dir
-C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/edit_cache.dir
-C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/rebuild_cache.dir

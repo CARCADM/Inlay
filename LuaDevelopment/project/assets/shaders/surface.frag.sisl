@@ -1,0 +1,10 @@
+fragment main {
+    in vec2 uv;
+    uniform texture2D albedo;
+    uniform sampler surface;
+    uniform vec3 baseColor;
+    uniform float opacity;
+    out vec4 color;
+
+    color = sample(albedo, surface, uv) * vec4(baseColor, opacity);
+}

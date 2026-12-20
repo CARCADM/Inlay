@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include <glm/glm.hpp>
 
@@ -33,12 +33,12 @@ struct GraphicsSettings {
 class Core {
 public:
     /** @brief Get the configured graphics settings. Throws if there is no current context. */
-    static ATLAS_API GraphicsSettings graphicsSettings();
+    static ENGINE_API GraphicsSettings graphicsSettings();
     /** @brief Validate and apply settings for subsequent draws in every window. */
-    static ATLAS_API void setGraphicsSettings(const GraphicsSettings& settings);
+    static ENGINE_API void setGraphicsSettings(const GraphicsSettings& settings);
     /** @brief Cull back faces on all subsequent 2D and 3D draws. Front faces stay visible.
      *  @warning A mirrored transform or reversed index order can change which side is visible. */
-    static ATLAS_API void setBackfaceCulling(bool enabled);
+    static ENGINE_API void setBackfaceCulling(bool enabled);
     /** @brief Restore the engine defaults, including disabled backface culling. */
-    static ATLAS_API void resetGraphicsSettings();
+    static ENGINE_API void resetGraphicsSettings();
 };

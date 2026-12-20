@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include "Collisions.hpp"
 
@@ -23,7 +23,7 @@ struct CollisionResult {
 class PhysicsObject {
 public:
     /** @brief Zero mass makes an immovable body. Restitution is in [0, 1]. */
-    explicit ATLAS_API PhysicsObject(Collision collider, float mass = 1.0f, float restitution = 0.0f);
+    explicit ENGINE_API PhysicsObject(Collision collider, float mass = 1.0f, float restitution = 0.0f);
 
     Collision collider;
     Transform transform;
@@ -42,13 +42,13 @@ public:
     [[nodiscard]] double inverseMass() const noexcept { return inverseMass_; }
     [[nodiscard]] float restitution() const noexcept { return restitution_; }
     /** @brief Set finite nonnegative mass and update inverse mass. Zero makes the body immovable. */
-    ATLAS_API void setMass(float mass);
+    ENGINE_API void setMass(float mass);
     /** @brief Set the coefficient of restitution. Values outside [0, 1] are invalid. */
-    ATLAS_API void setRestitution(float restitution);
+    ENGINE_API void setRestitution(float restitution);
 
     /** @brief Compute separation and a normal impulse without changing either object.
      *  Returns no result for disjoint shapes or a self query. Uses the lower restitution of the two bodies. */
-    [[nodiscard]] ATLAS_API std::optional<CollisionResult> testCollision(const PhysicsObject& other) const;
+    [[nodiscard]] ENGINE_API std::optional<CollisionResult> testCollision(const PhysicsObject& other) const;
 
 private:
     float mass_ = 1.0f;

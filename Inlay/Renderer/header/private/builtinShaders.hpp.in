@@ -1,0 +1,15 @@
+#pragma once
+
+// CMake embeds the SiSL source so installed runtimes need no shader directory.
+// Keeping source bytes here lets the regular shader cache fingerprint each pair.
+#include <string>
+
+namespace builtinShaders {
+
+inline const std::string unlitVertex = R"SISL(@unlitVertex@)SISL";
+inline const std::string litVertex = R"SISL(@litVertex@)SISL";
+inline const std::string unlitFragment = R"SISL(@unlitFragment@)SISL";
+inline const std::string litFragment = R"SISL(@litFragment@)SISL";
+inline const std::string shadowFragment = R"SISL(@shadowFragment@)SISL";
+
+} // namespace builtinShaders

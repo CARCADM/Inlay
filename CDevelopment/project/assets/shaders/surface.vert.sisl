@@ -1,0 +1,13 @@
+vertex main {
+    in vec3 position;
+    in vec2 texCoord;
+    uniform mat4 model;
+    uniform mat4 viewProjection;
+    uniform vec2 uvScale;
+    uniform vec2 uvOffset;
+    out vec4 clipPosition;
+    out vec2 uv;
+
+    clipPosition = viewProjection * model * vec4(position, 1);
+    uv = texCoord * uvScale + uvOffset;
+}

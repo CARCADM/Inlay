@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include "transform.hpp"
 
@@ -35,6 +35,8 @@ struct Light {
     float shadowBias = 0.00005f;
     /** @brief Filter radius in texels. 0 uses one depth comparison, 1 uses 3x3 and 2 uses 5x5. */
     int shadowFilterRadius = 1;
+    /** @brief Larger values claim shadow faces first. Equal priorities keep registration order. */
+    int shadowPriority = 0;
 };
 
 /** @brief World-space box covering shadow casters and receivers. Use finite bounds with positive extents. */
@@ -53,16 +55,16 @@ public:
     [[deprecated("Use size() for the live scene count")]]
     static constexpr std::size_t maxLights = legacyLightCount;
 
-    ATLAS_API SceneLighting();
+    ENGINE_API SceneLighting();
     /** @brief Release the scene storage buffer and shadow maps and detach from automatic draws. */
-    ATLAS_API ~SceneLighting();
+    ENGINE_API ~SceneLighting();
     SceneLighting(const SceneLighting&) = default;
     SceneLighting& operator=(const SceneLighting&) = default;
     SceneLighting(SceneLighting&&) noexcept = default;
     SceneLighting& operator=(SceneLighting&&) noexcept = default;
 
     /** @brief Select this scene for automatically drawn 3D objects until replaced or destroyed. */
-    ATLAS_API void activate() const noexcept;
+    ENGINE_API void activate() const noexcept;
 
     /** @brief Finite, nonnegative ambient RGB shared by the scene. */
     glm::vec3 ambientColor{0.2f};
@@ -70,17 +72,17 @@ public:
     DirectionalShadowBounds shadowBounds;
     /** @brief Positive square map size in pixels per light face, within GPU limits. */
     int shadowResolution = 1024;
-    /** @brief Limit shadow faces in registration order. Zero disables shadows. */
+    /** @brief Limit shadow faces in descending priority order. Zero disables shadows. */
     int shadowLayerBudget = 96;
 
     /** @brief Add a copy of the light. Returns a scene-local ID. The renderer checks the GPU storage limit on upload. */
-    ATLAS_API LightId addLight(const Light& light);
+    ENGINE_API LightId addLight(const Light& light);
     /** @brief Remove by ID. Returns false if the ID does not exist in this scene. */
-    ATLAS_API bool removeLight(LightId id);
+    ENGINE_API bool removeLight(LightId id);
     /** @brief Edit an owned light. Throws std::out_of_range for a missing ID.
      *  Adding or removing lights can invalidate references. Use the ID to look the light up again. */
-    ATLAS_API Light& light(LightId id);
-    ATLAS_API const Light& light(LightId id) const;
+    ENGINE_API Light& light(LightId id);
+    ENGINE_API const Light& light(LightId id) const;
     [[nodiscard]] std::size_t size() const noexcept { return lights_.size(); }
 
 private:

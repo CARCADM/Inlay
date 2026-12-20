@@ -1,4 +1,4 @@
----@type AtlasScript
+---@type InlayScript
 local Lighting = {}
 local lamps, lights = {}, {}
 local time, enabled = 0, true
@@ -40,7 +40,7 @@ function Lighting.Start()
         roughness = 0.95, castShadows = false
     })
 
-    local ramp = Shader.dispatch("shaders/roughness.atlas", {0, 0.2, 0.4, 0.6, 0.8, 1})
+    local ramp = Shader.dispatch("shaders/roughness.inlay", {0, 0.2, 0.4, 0.6, 0.8, 1})
     local colors = {{0.08, 0.38, 0.49}, {0.76, 0.78, 0.8}, {1, 0.47, 0.18}}
     local ball = sphere()
     for row, color in ipairs(colors) do
@@ -53,7 +53,7 @@ function Lighting.Start()
         end
     end
 
-    local marker = Shader.load("shaders/marker.atlas")
+    local marker = Shader.load("shaders/marker.inlay")
     for i = 0, 23 do
         local upper = i >= 12
         local color = upper and {1, 0.38, 0.12} or {0.12, 0.55, 1}

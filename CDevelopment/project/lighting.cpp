@@ -1,5 +1,5 @@
 #include "lighting.hpp"
-#include "AtlasLib.hpp"
+#include "Inlay.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -32,7 +32,7 @@ Renderer sphere()
 
 void runLightingScene()
 {
-    Window window("Atlas | Roughness increases right | Metal at top | Space toggles 24 lamps",
+    Window window("Inlay | Roughness increases right | Metal at top | Space toggles 24 lamps",
                   1080, 720, WindowFlags::Resizable);
     Viewer camera;
     camera.transform.position = {0, 0, 9};
@@ -53,7 +53,7 @@ void runLightingScene()
     wall.material().castShadows = false;
 
     // Compute a single row of roughness values and reuse it across three materials.
-    const auto ramp = Shader::load("shaders/roughness.atlas").dispatch({0, 0.2f, 0.4f, 0.6f, 0.8f, 1});
+    const auto ramp = Shader::load("shaders/roughness.inlay").dispatch({0, 0.2f, 0.4f, 0.6f, 0.8f, 1});
     const glm::vec3 colors[] = {{0.08f, 0.38f, 0.49f}, {0.76f, 0.78f, 0.8f}, {1, 0.47f, 0.18f}};
     std::list<GameObject> samples;
     for (int row = 0; row < 3; ++row) {
@@ -67,7 +67,7 @@ void runLightingScene()
         }
     }
 
-    const auto marker = Shader::load("shaders/marker.atlas");
+    const auto marker = Shader::load("shaders/marker.inlay");
     std::list<GameObject> lamps;
     std::vector<SceneLighting::LightId> ids;
     for (int i = 0; i < 24; ++i) {

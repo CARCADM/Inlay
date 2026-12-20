@@ -1,4 +1,4 @@
-#include "AtlasLib.hpp"
+#include "Inlay.hpp"
 
 #include <exception>
 #include <iostream>
@@ -6,7 +6,7 @@
 int main()
 {
     try {
-        Assets::setRoot(ATLAS_ASSET_DIR);
+        Assets::setRoot(GAME_ASSET_DIR);
         Window window("My Game", 1280, 720, WindowFlags::Resizable);
 
         while (EventBus::PollEvents()) {

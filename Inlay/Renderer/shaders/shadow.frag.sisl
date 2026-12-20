@@ -1,0 +1,36 @@
+fragment shadow {
+    depth;
+    in vec2 surfaceUV;
+    in vec3 cubeDirection;
+    uniform texture2D surfaceTexture;
+    uniform textureCube surfaceCubemap;
+    uniform sampler surfaceSampler;
+    uniform bool hasTexture2D;
+    uniform bool hasCubemap;
+    uniform float opacity;
+    uniform float alphaCutoff;
+
+    fn vec4 sampleSurface(vec2 uv, vec3 local) {
+        let texel = vec4(1);
+        if (hasTexture2D) {
+            texel = sample(surfaceTexture, surfaceSampler, uv);
+        }
+        if (hasCubemap) {
+            let direction = dot(local, local) > 0 ? local : vec3(0, 0, 1);
+            texel *= sample(surfaceCubemap, surfaceSampler, direction);
+        }
+        return texel;
+    }
+
+    fn float surfaceAlpha(float textureAlpha) {
+        let alpha = opacity * textureAlpha;
+        if (alphaCutoff <= 0) { return alpha; }
+        if (alpha < alphaCutoff) { discard; }
+        return 1;
+    }
+
+    // Opaque casters need no texture reads.
+    if (alphaCutoff > 0) {
+        surfaceAlpha(sampleSurface(surfaceUV, cubeDirection).a);
+    }
+}

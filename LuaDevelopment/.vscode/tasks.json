@@ -2,7 +2,7 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Atlas: Run Lua scene",
+            "label": "Inlay: Run Lua scene",
             "type": "process",
             "command": "${workspaceFolder}/Runtime/Launcher.exe",
             "args": [
@@ -18,7 +18,7 @@
             "problemMatcher": []
         },
         {
-            "label": "Atlas: Rebuild release and ZIP",
+            "label": "Inlay: Rebuild release and ZIP",
             "type": "process",
             "command": "python",
             "args": [
@@ -38,7 +38,7 @@
             "problemMatcher": []
         },
         {
-            "label": "Atlas: Rebuild debug",
+            "label": "Inlay: Rebuild debug",
             "type": "process",
             "command": "python",
             "args": [

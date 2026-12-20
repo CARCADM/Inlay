@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -38,10 +38,10 @@ inline WindowFlags& operator&=(WindowFlags& a, WindowFlags b) noexcept { return 
 class Window {
 public:
     /** @brief Create/select a window and initialize graphics automatically. Width/height must be positive; combine options with |. */
-    ATLAS_API Window(const char* title, int width = 800, int height = 600,
+    ENGINE_API Window(const char* title, int width = 800, int height = 600,
            WindowFlags flags = WindowFlags::Resizable);
     /** @brief Destroy the native window; the last Window also releases the context and resets events/input. */
-    ATLAS_API ~Window();
+    ENGINE_API ~Window();
     /** @brief Disabled to preserve unique ownership and stable instance identity. */
     Window(const Window&) = delete;
     /** @brief Disabled to preserve unique ownership and stable instance identity. */
@@ -52,40 +52,40 @@ public:
     Window& operator=(Window&&) = delete;
 
     /** @brief Select this window as the draw target and update its viewport. Closed windows throw logic_error. */
-    ATLAS_API void select();
+    ENGINE_API void select();
     /** @brief Select the supplied window instance as the rendering target. */
     static void select(Window& window) { window.select(); }
 
     // Replace all supported flags, not just the bits being added.
     /** @brief Replace the entire supported flag mask. A failed platform operation may leave earlier changes applied. */
-    ATLAS_API void editFlags(WindowFlags flags);
+    ENGINE_API void editFlags(WindowFlags flags);
     /** @brief Return the currently applied supported window flags. */
-    ATLAS_API WindowFlags flags() const noexcept;
+    ENGINE_API WindowFlags flags() const noexcept;
     /** @brief Return framebuffer pixel width/height for viewport and camera aspect calculations. */
-    ATLAS_API glm::ivec2 pixelSize() const;
+    ENGINE_API glm::ivec2 pixelSize() const;
     /** @brief Return the window ID used to filter events and input queries. */
-    ATLAS_API std::uint32_t id() const noexcept;
+    ENGINE_API std::uint32_t id() const noexcept;
     /** @brief Enable or disable UTF-8 TextInput events for this window. */
-    ATLAS_API void setTextInput(bool enabled);
+    ENGINE_API void setTextInput(bool enabled);
     /** @brief Capture relative mouse movement for this window, hiding the cursor while active. */
-    ATLAS_API void setRelativeMouseMode(bool enabled);
+    ENGINE_API void setRelativeMouseMode(bool enabled);
     /** @brief Select this window and request vertical sync. Returns false if the driver declines. */
-    ATLAS_API bool setVSync(bool enabled);
+    ENGINE_API bool setVSync(bool enabled);
 
     // Select, set viewport, clear color/depth; false if closed/hidden/minimized.
     /** @brief Select, update viewport, and clear color/depth. Return false for closed, hidden, minimized, or zero-size targets. */
-    ATLAS_API bool beginFrame(const glm::vec4& clearColor = {0.55f, 0.72f, 0.88f, 1.0f});
+    ENGINE_API bool beginFrame(const glm::vec4& clearColor = {0.55f, 0.72f, 0.88f, 1.0f});
     /** @brief Select this window, draw registered meshes if drawable, then swap. Closed windows throw logic_error. */
-    ATLAS_API void present();
+    ENGINE_API void present();
     /** @brief Return whether the window is logically open; hidden windows still count as open. */
     bool isOpen() const noexcept { return open_; }
     /** @brief Hide and permanently close this instance, releasing its input state. Native resources remain alive until destruction. */
-    ATLAS_API void close();
+    ENGINE_API void close();
 
     // Compatibility alias for EventBus::PollEvents(). Call only one per frame.
     // Returns true while at least one window remains open (including hidden).
     /** @brief Compatibility alias of EventBus::PollEvents(). Call only one polling entry point per frame. */
-    static ATLAS_API bool pollEvents();
+    static ENGINE_API bool pollEvents();
 
 private:
     friend class EventBus;

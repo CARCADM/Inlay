@@ -1,9 +1,0 @@
-# ninja log v7
-12	79	8188061751711675	CMakeFiles/CopyAtlasRuntime	a50811d9e46b93b9
-12	79	8188061751711675	C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/CopyAtlasRuntime	a50811d9e46b93b9
-79	898	8188061752381631	CMakeFiles/Playground.dir/main.cpp.obj	b832c4d42b2fcebf
-898	1017	8188061760573113	Release/Playground.exe	771a36a28545d937
-22	117	8188180715770186	CMakeFiles/CopyAtlasRuntime	a50811d9e46b93b9
-22	117	8188180715770186	C:/Users/mottc/Desktop/AtlasEngine/build/playground/CMakeFiles/CopyAtlasRuntime	a50811d9e46b93b9
-117	1025	8188180716730186	CMakeFiles/Playground.dir/main.cpp.obj	16d167bdc6719219
-1026	1249	8188180725813997	Release/Playground.exe	771a36a28545d937

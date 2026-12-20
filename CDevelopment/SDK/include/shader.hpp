@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include <memory>
 #include <string>
@@ -14,14 +14,23 @@ public:
     /** @brief Empty shader selects a renderer's built-in fallback. */
     Shader() = default;
     /** @brief Compile a graphics or compute asset. Use ShaderCompiler for caching across loads. */
-    static ATLAS_API Shader load(const std::string& filename);
+    static ENGINE_API Shader load(const std::string& filename);
+    /// Enable or bypass disk cache reads and writes for future links. Main thread, on by default.
+    static ENGINE_API void setCacheEnabled(bool enabled);
+    /// Reports the process-wide disk cache setting. Live program sharing is independent.
+    [[nodiscard]] static ENGINE_API bool cacheEnabled();
+    /// True if the most recent load or reload restored a linked binary from disk.
+    [[nodiscard]] ENGINE_API bool loadedFromCache() const noexcept;
+    /** @brief Recompile this asset from the current root on the main thread. Updates all shared copies.
+     *  Throws on failure or a change between graphics and compute, preserving the working program. */
+    ENGINE_API void reload();
     /** @brief True for a compute-only program. */
-    [[nodiscard]] ATLAS_API bool isCompute() const noexcept;
+    [[nodiscard]] ENGINE_API bool isCompute() const noexcept;
     /** @brief True when a graphics program includes a triangle-input geometry stage. */
-    [[nodiscard]] ATLAS_API bool hasGeometry() const noexcept;
+    [[nodiscard]] ENGINE_API bool hasGeometry() const noexcept;
     /** @brief Dispatch workgroups with a read/write float array at SSBO binding 1.
      *  Returns the synchronized result. Requires a current window on the main thread. */
-    [[nodiscard]] ATLAS_API std::vector<float> dispatch(const std::vector<float>& data, unsigned groupsX = 1,
+    [[nodiscard]] ENGINE_API std::vector<float> dispatch(const std::vector<float>& data, unsigned groupsX = 1,
                                                         unsigned groupsY = 1, unsigned groupsZ = 1) const;
     /** @brief Whether this object references a compiled program. */
     bool valid() const noexcept { return static_cast<bool>(state_); }
@@ -34,18 +43,22 @@ private:
     friend class DirectionalShadowMap;
 };
 
-/** @brief Load .atlas shaders relative to the asset root. Requires a current Window context. */
+/** @brief Load a native shader or paired .vert.sisl and .frag.sisl shaders by stem.sisl under assets. */
 class ShaderCompiler {
 public:
     /** @brief Register/cache an asset-relative path. Errors include filename, stage, and driver log where applicable. */
-    ATLAS_API Shader registerShader(const std::string& filename);
-    /** @brief Shared built-in unlit 2D shader. */
-    static ATLAS_API Shader builtin2D();
-    /** @brief Shared metallic-roughness PBR shader for directional, point and spot lighting. */
-    static ATLAS_API Shader builtin3D();
+    ENGINE_API Shader registerShader(const std::string& filename);
+    /** @brief Reload the cached shader and its material references, or register it on first use. */
+    ENGINE_API Shader reloadShader(const std::string& filename);
+    /** @brief Shared built-in SiSL shader for unlit 2D materials. */
+    static ENGINE_API Shader builtin2D();
+    /** @brief Shared SiSL metallic-roughness PBR shader for directional, point and spot lighting. */
+    static ENGINE_API Shader builtin3D();
 private:
     friend class DirectionalShadowMap;
+    static Shader shadowDepth();
     static Shader compile(const std::string& vertex, const std::string& fragment, const std::string& label,
-                          const std::string& geometry = {}, const std::string& compute = {});
+                          const std::string& geometry = {}, const std::string& compute = {},
+                          bool sislSource = false);
     std::unordered_map<std::string, Shader> shaders_;
 };

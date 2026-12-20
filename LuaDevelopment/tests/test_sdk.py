@@ -1,5 +1,6 @@
 """Check the editor declarations against the precompiled Lua host on Windows."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -14,10 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 LUA = ROOT / "Runtime/Launcher.exe"
 
 
-@unittest.skipUnless(os.name == "nt", "The Atlas runtime targets Windows x64")
-class AtlasSDK(unittest.TestCase):
+@unittest.skipUnless(os.name == "nt", "The Inlay runtime targets Windows x64")
+class InlaySDK(unittest.TestCase):
     def setUp(self):
-        work = tempfile.TemporaryDirectory(prefix="Atlas SDK ")
+        work = tempfile.TemporaryDirectory(prefix="Inlay SDK ")
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.project = self.root / "Test Scene"
@@ -31,7 +33,7 @@ class AtlasSDK(unittest.TestCase):
     def test_definitions_match_the_runtime(self):
         for path in [ROOT / ".luarc.json", *(ROOT / ".vscode").glob("*.json")]:
             json.loads(path.read_text(encoding="utf-8"))
-        library = ROOT / "Definitions/AtlasLib.lua"
+        library = ROOT / "Definitions/Inlay.lua"
         self.run_command(ROOT / "Runtime/luac.exe", "-p", library)
         definitions = library.read_text(encoding="utf-8")
         expected = re.findall(r"^function (\w+\.\w+)\(", definitions, re.MULTILINE)
@@ -50,22 +52,235 @@ class AtlasSDK(unittest.TestCase):
         (self.project / "Main.lua").write_text(script, encoding="utf-8")
         self.assertCountEqual(expected, self.run_command(LUA, self.project).splitlines())
 
+    def test_sisl_runtime_cache(self):
+        assets = self.project / "assets"
+        cache = self.project / ".shader-cache"
+        (assets / "tile.vert.sisl").write_text("""vertex main {
+            in vec3 position;
+            in vec2 texCoord;
+            uniform mat4 model;
+            uniform mat4 viewProjection;
+            out vec2 uv;
+            out vec4 clipPosition;
+            uv = texCoord;
+            clipPosition = viewProjection * model * vec4(position, 1);
+        }""")
+        fragment = assets / "tile.frag.sisl"
+        source = """fragment main {
+            in vec2 uv;
+            uniform texture2D albedo;
+            uniform sampler surface;
+            uniform vec3 baseColor;
+            out vec4 color;
+            fn vec4 shade(vec4 value, vec3 tint) {
+                if (value.a < 0.01) { discard; }
+                return value * vec4(tint, 1);
+            }
+            color = shade(sample(albedo, surface, uv), baseColor) * vec4(baseColor, 1);
+        }"""
+        fragment.write_text(source)
+        (assets / "tile.ppm").write_bytes(b"P6\n1 1\n255\n\xff\x80\x10")
+        main = self.project / "Main.lua"
+        script = """
+            local scene = {}
+            function scene.Start()
+                local file = Shader.load("tile.sisl")
+                print(Shader.loadedFromCache(file) and "cache hit" or "cache miss")
+                GameObject.create("cube", {shader=file, texture="tile.ppm"})
+            end
+            local frame = 0
+            function scene.Update()
+                frame = frame + 1
+                if frame == 2 then Window.close() end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """
+        disabled = "Shader.setCacheEnabled(false)\nassert(not Shader.cacheEnabled())\n"
+        main.write_text(disabled + script)
+        self.assertIn("cache miss", self.run_command(LUA, self.project))
+        self.assertFalse(cache.exists())
+        main.write_text(script)
+        self.assertIn("cache miss", self.run_command(LUA, self.project))
+        if not list(cache.glob("*.sislc")):
+            self.skipTest("Driver has no retrievable program binaries")
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+        main.write_text(disabled + script)
+        self.assertIn("cache miss", self.run_command(LUA, self.project))
+        main.write_text(script)
+        # Simulate a different driver fingerprint, then damaged payloads.
+        for offset in (32, -1):
+            for path in cache.glob("*.sislc"):
+                data = bytearray(path.read_bytes())
+                data[offset] ^= 1
+                path.write_bytes(data)
+            self.assertIn("cache miss", self.run_command(LUA, self.project))
+            self.assertIn("cache hit", self.run_command(LUA, self.project))
+        original = {path: path.read_bytes() for path in cache.glob("*.sislc")}
+        fragment.write_text(source.replace("baseColor, 1", "baseColor, 0.5"))
+        self.assertIn("cache miss", self.run_command(LUA, self.project))
+        self.assertEqual(set(original), set(cache.glob("*.sislc")))
+        changed = [path for path, data in original.items() if path.read_bytes() != data]
+        self.assertEqual(len(changed), 1)
+        entry = changed[0]
+        binary = entry.read_bytes()
+        self.assertIn(b"sislPair0=surfaceTexture\n", binary)
+        self.assertIn(b"sislUbaseColor=material.baseColor\n", binary)
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+
+        # An edit that fails validation must preserve the last working entry.
+        vertex = assets / "tile.vert.sisl"
+        before = vertex.read_text()
+        vertex.write_text("vertex broken {")
+        failed = subprocess.run([LUA, self.project], cwd=self.root, capture_output=True,
+                                text=True, timeout=18)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("tile.vert.sisl", failed.stderr)
+        self.assertEqual(binary, entry.read_bytes())
+        vertex.write_text(before)
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+
+        # Exercise migration and both eviction budgets in this isolated project.
+        payload = b"test-format-and-data"
+        legacy = cache / ("f" * 32 + ".bin")
+        legacy.write_bytes(hashlib.sha256(payload).digest() + bytes(32) + payload)
+        unrelated = cache / ("d" * 32 + ".bin")
+        unrelated.write_bytes(b"keep")
+        expired = cache / ("v2-" + "e" * 32 + ".bin")
+        expired.write_bytes(binary)
+        old = time.time() - 31 * 86400
+        os.utime(expired, (old, old))
+        main.write_text(disabled + script)
+        self.assertIn("cache miss", self.run_command(LUA, self.project))
+        self.assertTrue(expired.exists() and legacy.exists())
+        main.write_text(script)
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+        self.assertFalse(expired.exists() or legacy.exists())
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+        for i in range(260):
+            stale = cache / f"v2-{i:032x}.bin"
+            stale.write_bytes(binary)
+            os.utime(stale, (old + 2 * 86400, old + 2 * 86400))
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+        self.assertEqual(len(list(cache.glob("v2-*"))), 256)
+        for i in range(3):
+            large = cache / f"v2-{i:032x}.bin"
+            with large.open("wb") as stream:
+                stream.write(binary)
+                stream.truncate(48 * 1024 * 1024)
+            os.utime(large, (old + 86400, old + 86400))
+        self.assertIn("cache hit", self.run_command(LUA, self.project))
+        self.assertLessEqual(sum(p.stat().st_size for p in cache.glob("v2-*")), 128 * 1024 * 1024)
+        self.assertEqual(entry.read_bytes(), binary)
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        output = self.root / "Builds" / self.project.name
+        self.assertFalse((output / cache.name).exists())
+        self.assertIn("cache miss", self.run_command(output / "Test Scene.exe"))
+        self.assertIn("cache hit", self.run_command(output / "Test Scene.exe"))
+
+    def test_sisl_scene_resources(self):
+        assets = self.project / "assets"
+        (assets / "face.ppm").write_bytes(b"P6\n1 1\n255\n\x80\x90\xff")
+        vertex = """vertex mesh {
+            in vec3 position;
+            uniform mat4 model;
+            uniform mat4 viewProjection;
+            out vec4 clipPosition;
+            clipPosition = viewProjection * model * vec4(position, 1);
+        }"""
+        fragment = """fragment surface {
+            struct SceneLight {
+                vec4 positionType;
+                vec4 directionRange;
+                vec4 colorIntensity;
+                vec4 spotCosines;
+                vec4 shadowSettings;
+                mat4 shadowMatrix;
+            }
+            storage readonly SceneLight lights[] binding(0);
+            uniform int sceneLightCount;
+            uniform bool receiveShadows;
+            uniform bool hasCubemap;
+            uniform textureCube surfaceCubemap;
+            uniform texture2DArray shadowMaps;
+            uniform sampler state;
+            out vec4 color;
+            color = vec4(1);
+            if (hasCubemap) { color *= sample(surfaceCubemap, state, vec3(1, 0, 0)); }
+            if (sceneLightCount > 0i) {
+                color.rgb *= lights[0i].colorIntensity.rgb;
+                if (receiveShadows && lights[0i].shadowSettings.x > 0) {
+                    color.rgb *= texelFetch(shadowMaps, state, ivec3(0), 0i).r;
+                }
+            }
+        }"""
+        variants = {
+            "surface": fragment,
+            "slot": fragment.replace("binding(0)", "binding(1)"),
+            "layout": fragment.replace("vec4 directionRange", "ivec4 directionRange"),
+            "image": fragment.replace("textureCube surfaceCubemap", "texture2DArray surfaceCubemap"),
+        }
+        for name, source in variants.items():
+            (assets / f"{name}.vert.sisl").write_text(vertex)
+            (assets / f"{name}.frag.sisl").write_text(source)
+        (self.project / "Main.lua").write_text("""
+            local scene, frame = {}, 0
+            function scene.Start()
+                for name, diagnostic in pairs({slot="binding(0)", layout="directionRange", image="textureCube"}) do
+                    local ok, message = pcall(Shader.load, name .. ".sisl")
+                    assert(not ok and message:find(diagnostic, 1, true), tostring(message))
+                end
+                Renderer.setShadowBounds({resolution=64})
+                Renderer.addLight({type="directional"})
+                local faces = {}
+                for _, name in ipairs({"positiveX","negativeX","positiveY","negativeY","positiveZ","negativeZ"}) do
+                    faces[name] = "face.ppm"
+                end
+                local path = Shader.load("surface.sisl")
+                GameObject.create("cube", {shader=path, cubemap=faces, alphaCutoff=0.5})
+                GameObject.create("triangle", {cubemap=faces})
+                GameObject.create("cube", {position={0,0,-1}})
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 2 then
+                    Shader.reload("surface.sisl")
+                elseif frame == 3 then
+                    print("scene bindings passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("scene bindings passed", self.run_command(LUA, self.project))
+        cache = self.project / ".shader-cache"
+        if list(cache.glob("*.sislc")):
+            # Custom surface, 2D, 3D and the shadow depth pass all use SiSL.
+            entries = [path.read_bytes() for path in cache.glob("*.sislc")]
+            self.assertEqual(len(entries), 4)
+            self.assertEqual(sum(b"=SceneLights\n" in data for data in entries), 2)
+            self.assertFalse(list(cache.glob("*.bin")))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        packaged = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("scene bindings passed", self.run_command(packaged))
+
     def test_shader_stages_pbr_and_dynamic_lights(self):
         assets = self.project / "assets"
         shaders = ROOT / "project/assets/shaders"
-        for name in ["marker.atlas", "roughness.atlas"]:
+        for name in ["marker.inlay", "roughness.inlay"]:
             (assets / name).write_bytes((shaders / name).read_bytes())
+        (assets / "legacy.atlas").write_bytes((shaders / "marker.inlay").read_bytes())
         (assets / "surface.ppm").write_bytes(b"P6\n1 1\n255\n\x80\x80\xff")
-        (assets / "mixed.atlas").write_text("#stage compute\\n#stage vertex")
-        (assets / "duplicate.atlas").write_text("#stage geometry\\n#stage geometry")
-        (assets / "empty.atlas").write_text("#stage compute\\n")
-        (assets / "broken.atlas").write_text("#stage compute\\n#version 430 core\\nbad code")
+        (assets / "mixed.inlay").write_text("#stage compute\\n#stage vertex")
+        (assets / "duplicate.inlay").write_text("#stage geometry\\n#stage geometry")
+        (assets / "empty.inlay").write_text("#stage compute\\n")
+        (assets / "broken.inlay").write_text("#stage compute\\n#version 430 core\\nbad code")
         (self.project / "Main.lua").write_text("""
             local scene, frame = {}, 0
             local mesh, light, marker
             function scene.Start()
-                local compute = Shader.load("roughness.atlas")
-                marker = Shader.load("marker.atlas")
+                local compute = Shader.load("roughness.inlay")
+                marker = Shader.load("marker.inlay")
+                assert(Shader.load("legacy.atlas"))
                 assert(Shader.isCompute(compute) and not Shader.hasGeometry(compute))
                 assert(Shader.hasGeometry(marker) and not Shader.isCompute(marker))
                 local data = Shader.dispatch(compute, {0, 0.5, 1}, 1)
@@ -74,8 +289,8 @@ class AtlasSDK(unittest.TestCase):
                 assert(not pcall(Shader.dispatch, compute, {}))
                 assert(not pcall(Shader.dispatch, compute, {1}, 0))
                 for _, name in ipairs({"mixed", "duplicate", "empty", "broken", "missing"}) do
-                    local ok, message = pcall(Shader.load, name .. ".atlas")
-                    assert(not ok and message:find(name .. ".atlas", 1, true))
+                    local ok, message = pcall(Shader.load, name .. ".inlay")
+                    assert(not ok and message:find(name .. ".inlay", 1, true))
                 end
                 Renderer.setShadowBounds({layerBudget=1, resolution=128})
                 assert(not pcall(Renderer.setShadowBounds, {layerBudget=-1}))
@@ -113,6 +328,63 @@ class AtlasSDK(unittest.TestCase):
         output = self.root / "Builds" / self.project.name
         self.assertIn("shader checks passed", self.run_command(output / "Test Scene.exe"))
 
+    def test_shared_images_cutouts_and_shader_reload(self):
+        assets = self.project / "assets"
+        (assets / "tile.ppm").write_bytes(b"P6\n1 1\n255\n\xff\xff\xff")
+        (assets / "scale.inlay").write_text("""#stage compute
+#version 430 core
+layout(local_size_x=1) in;
+layout(std430,binding=1) buffer Data {float samples[];};
+void main() { samples[0] *= 2.0; }
+""")
+        (self.project / "Main.lua").write_text("""
+            local scene, frame = {}, 0
+            function scene.Start()
+                local file = "scale.inlay"
+                local function writeShader(source)
+                    local output = assert(io.open("assets/" .. file, "wb"))
+                    output:write(source)
+                    output:close()
+                end
+                local input = assert(io.open("assets/" .. file, "rb"))
+                local source = input:read("a")
+                input:close()
+                assert(Shader.dispatch(file, {3})[1] == 6)
+                writeShader("#stage compute\\nbroken")
+                assert(not pcall(Shader.reload, file))
+                assert(Shader.dispatch(file, {3})[1] == 6)
+                writeShader((source:gsub("2%.0", "4.0")))
+                assert(Shader.reload(file) == file)
+                assert(Shader.dispatch(file, {3})[1] == 12)
+
+                Renderer.setShadowBounds({layerBudget=1, resolution=64})
+                local sun = Renderer.addLight({type="directional", shadowPriority=-3})
+                Renderer.addLight({type="directional", shadowPriority=2})
+                Renderer.addLight({type="point", intensity=0})
+                assert(not pcall(Renderer.editLight, sun, {shadowPriority=2.5}))
+                Renderer.editLight(sun, {shadowPriority=5})
+                local mesh = GameObject.create("cube", {texture="tile.ppm", alphaCutoff=0.5})
+                assert(not pcall(GameObject.updateMaterial, mesh, {alphaCutoff=1.1}))
+                -- Subsequent requests must reuse the live image even after its source disappears.
+                assert(os.remove("assets/tile.ppm"))
+                GameObject.create("cube", {texture="./tile.ppm", wrap="repeat", opacity=0.4})
+                GameObject.updateMaterial(mesh, {roughnessMap="tile.ppm"})
+                Renderer.setSampling(GameObject.renderable(mesh), "roughnessMap", {wrap="mirror"})
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 3 then
+                    print("shared assets passed")
+                    Window.close()
+                end
+            end
+            return {window={width=200,height=160},scripts={scene}}
+        """, encoding="utf-8")
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        output = self.root / "Builds" / self.project.name
+        self.assertIn("shared assets passed", self.run_command(LUA, self.project))
+        self.assertIn("shared assets passed", self.run_command(output / "Test Scene.exe"))
+
     def test_bindings_in_source_and_packaged_game(self):
         (self.project / "assets/face.ppm").write_bytes(b"P6\n1 1\n255\n\xff\x80\x00")
         (self.project / "Main.lua").write_text("""
@@ -137,7 +409,7 @@ class AtlasSDK(unittest.TestCase):
                 Window.setTextInput(true)
                 Window.setTextInput(false)
                 assert(type(Window.setVSync(false)) == "boolean")
-                window = Window.create({title="Atlas extra", width=240, height=180,
+                window = Window.create({title="Inlay extra", width=240, height=180,
                                         flags=WindowFlags.Hidden | WindowFlags.Resizable})
                 assert(Window.id() == main and Window.isOpen(window))
                 Window.select(window)

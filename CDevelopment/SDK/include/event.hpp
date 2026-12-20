@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include "transform.hpp"
 
@@ -110,19 +110,19 @@ public:
     // events, updates input, then applies window close/quit requests.
     // Returns true if at least one managed window remains open.
     /** @brief Replace the event batch, update input edges/held state, then apply close/quit requests. Return whether any managed window remains open. */
-    static ATLAS_API bool PollEvents();
+    static ENGINE_API bool PollEvents();
     /** @brief Return all current events in arrival order without consuming them. View expires at next poll/reset. */
-    static ATLAS_API EventResults RetrieveResults();
+    static ENGINE_API EventResults RetrieveResults();
     /** @brief Return current events of this type without scanning unrelated types. Unknown types return an empty view. */
-    static ATLAS_API EventResults RetrieveResults(EventType type);
+    static ENGINE_API EventResults RetrieveResults(EventType type);
     /** @brief Return the most recent event, or nullptr. Borrowed pointer expires at next poll/reset. */
-    static ATLAS_API const Event* RetrieveLatest();
+    static ENGINE_API const Event* RetrieveLatest();
     /** @brief Return the most recent event of this type, or nullptr. Does not consume it. */
-    static ATLAS_API const Event* RetrieveLatest(EventType type);
+    static ENGINE_API const Event* RetrieveLatest(EventType type);
     /** @brief Return whether the current batch contains this event type; constant-time lookup. */
-    static ATLAS_API bool HasEvents(EventType type);
+    static ENGINE_API bool HasEvents(EventType type);
     /** @brief Discard current events and all input state, invalidating borrowed results. No synthetic key presses are generated. */
-    static ATLAS_API void Reset();
+    static ENGINE_API void Reset();
 private:
     friend class Window;
     static void ReleaseWindow(std::uint32_t windowId);
@@ -133,16 +133,16 @@ class Input {
 public:
     // windowId=0 aggregates all windows. Queries do not consume state.
     /** @brief Return whether key/button was newly pressed this poll. Repeats do not retrigger; windowId=0 means any window. */
-    static ATLAS_API bool GetDown(KeyCode key, std::uint32_t windowId = 0);
+    static ENGINE_API bool GetDown(KeyCode key, std::uint32_t windowId = 0);
     /** @brief Return whether key/button was released this poll, including focus/close releases. windowId=0 means any window. */
-    static ATLAS_API bool GetUp(KeyCode key, std::uint32_t windowId = 0);
+    static ENGINE_API bool GetUp(KeyCode key, std::uint32_t windowId = 0);
     /** @brief Return whether key/button remains held after polling. windowId=0 means held in any window. */
-    static ATLAS_API bool GetPressed(KeyCode key, std::uint32_t windowId = 0);
+    static ENGINE_API bool GetPressed(KeyCode key, std::uint32_t windowId = 0);
 
     /** @brief Return summed relative mouse movement for this poll, with +Y down. */
-    static ATLAS_API Vector2 GetMouseDelta(std::uint32_t windowId = 0);
+    static ENGINE_API Vector2 GetMouseDelta(std::uint32_t windowId = 0);
     /** @brief Return the sign of net vertical scroll this poll: +1 up, -1 down, or 0. */
-    static ATLAS_API int GetMouseScroll(std::uint32_t windowId = 0);
+    static ENGINE_API int GetMouseScroll(std::uint32_t windowId = 0);
     /** @brief Return whether the left mouse button was newly pressed this poll. */
     static bool GetMouseLeftDown(std::uint32_t windowId = 0) { return GetDown(KeyCode::MouseLeft, windowId); }
     /** @brief Return whether the middle mouse button was newly pressed this poll. */

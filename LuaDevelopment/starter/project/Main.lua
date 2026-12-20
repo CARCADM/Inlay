@@ -1,4 +1,4 @@
----@type AtlasScript
+---@type InlayScript
 local game = {}
 
 function game.Start()

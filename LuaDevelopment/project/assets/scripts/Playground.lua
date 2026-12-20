@@ -1,4 +1,4 @@
----@type AtlasScript
+---@type InlayScript
 local Playground = {}
 local objects = {}
 local pitch, yaw, speed, looking = -9, 0, 3, false
@@ -6,7 +6,7 @@ local flipped, culling, custom = false, true, true
 local triangle = {position = {-3.35, 2.18, -1.4}, rotation = {0, 0, 15}}
 local panel = {position = {3.15, 2.18, -1.4}, rotation = {0, 0, 0}}
 local prism = {position = {1.9, 0.84, 0}, rotation = {12, -30, 0}}
-local gradient = {shader = "shaders/example.atlas", color = {0.9, 0.12, 0.16}}
+local gradient = {shader = "shaders/example.inlay", color = {0.9, 0.12, 0.16}}
 local brick = "TextTexture.jpg"
 
 local player = {
@@ -24,7 +24,7 @@ local cube = {
     angularVelocity = {3, 2, 4}, friction = 0.8
 }
 
----@type AtlasLight[]
+---@type InlayLight[]
 local lights = {
     {type = "directional", rotation = {-36, 22, 0}, intensity = 0.85},
     {type = "point", position = {2.15, 1.55, 1.1}, color = {0.32, 0.62, 1}, intensity = 1.8, range = 4,

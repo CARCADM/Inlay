@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_export.hpp"
+#include "engine_export.hpp"
 
 #include <glm/glm.hpp>
 
@@ -15,7 +15,7 @@ struct Vector2 {
     constexpr explicit Vector2(float value) : x(value), y(value) {}
     constexpr Vector2(float x, float y) : x(x), y(y) {}
     /** @brief Lift into 3D with a caller-specified Z, defaulting to zero. */
-    ATLAS_API Vector to3D(float z = 0.0f) const noexcept;
+    ENGINE_API Vector to3D(float z = 0.0f) const noexcept;
 };
 
 /** @brief Float vector in 3D. Vector2 values lift automatically onto the XY plane. */
@@ -29,9 +29,9 @@ struct Vector {
     constexpr Vector(float x, float y, float z = 0.0f) : x(x), y(y), z(z) {}
     constexpr Vector(Vector2 xy) : x(xy.x), y(xy.y) {}
     /** @brief Project onto XY, explicitly discarding Z. */
-    ATLAS_API Vector2 to2D() const noexcept;
+    ENGINE_API Vector2 to2D() const noexcept;
     /** @brief Convert explicitly for APIs that still accept GLM vectors. */
-    ATLAS_API glm::vec3 toGlm() const noexcept;
+    ENGINE_API glm::vec3 toGlm() const noexcept;
 };
 
 using Vector3 = Vector;
@@ -58,5 +58,5 @@ public:
     Vector scale{1.0f};
 
     /** @brief Return translation * rotation * scale. Throws for an invalid rotation. */
-    ATLAS_API glm::mat4 matrix() const;
+    ENGINE_API glm::mat4 matrix() const;
 };

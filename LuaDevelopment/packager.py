@@ -1,4 +1,4 @@
-"""Build a Windows game from a Lua project and a prebuilt Atlas runtime kit."""
+"""Build a Windows game from a Lua project and a prebuilt runtime kit."""
 
 from __future__ import annotations
 
@@ -21,8 +21,11 @@ RUNTIME = Path(__file__).resolve().parent / "Runtime"
 LUA_VERSION = "Lua 5.4.8"
 # Stock Lua 5.4 binary header, 32-bit instructions, x64 integer and double markers.
 BYTECODE_HEADER = b"\x1bLua\x54\x00\x19\x93\r\n\x1a\n\x04\x08\x08" + struct.pack("<qd", 0x5678, 370.5)
+ENGINE_DLL = "Inlay.dll"
+# Existing exports can be replaced by --overwrite after an SDK upgrade.
+DISTRIBUTION_DLLS = (ENGINE_DLL, "AtlasEngine.dll")
 RUNTIME_FILES = (
-    "Launcher.exe", "luac.exe", "AtlasEngine.dll", "msvcp140.dll", "msvcp140_2.dll",
+    "Launcher.exe", "luac.exe", ENGINE_DLL, "msvcp140.dll", "msvcp140_2.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", "Licenses/Lua.txt", "Licenses/SDL.txt",
     "Licenses/GLM.txt", "Licenses/GLAD.txt", "Licenses/Jolt.txt",
 )
@@ -77,14 +80,14 @@ def validate_name(name: str) -> None:
 
 
 def is_distribution(folder: Path) -> bool:
-    for name in ("AtlasEngine.dll", "Main.lua", "Main.luac"):
+    for name in (*DISTRIBUTION_DLLS, "Main.lua", "Main.luac"):
         reject_link(folder / name)
-    return ((folder / "AtlasEngine.dll").is_file() and
+    return (any((folder / dll).is_file() for dll in DISTRIBUTION_DLLS) and
             any((folder / entry).is_file() for entry in ("Main.lua", "Main.luac")))
 
 
 def is_game_archive(path: Path, project_name: str | None = None) -> bool:
-    # Distinguish previous Atlas builds from ZIP assets without extracting either.
+    # Distinguish previous game builds from ZIP assets without extracting either.
     try:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
@@ -92,7 +95,7 @@ def is_game_archive(path: Path, project_name: str | None = None) -> bool:
         return False
     for name in names:
         folder, _, filename = name.rpartition("/")
-        if filename != "AtlasEngine.dll" or (project_name is not None and folder != project_name):
+        if filename not in DISTRIBUTION_DLLS or (project_name is not None and folder != project_name):
             continue
         prefix = folder + "/" if folder else ""
         if prefix + "Main.lua" in names or prefix + "Main.luac" in names:
@@ -136,7 +139,7 @@ def validate_runtime() -> dict[Path, str]:
     manifest = RUNTIME / "runtime.sha256"
     reject_link(manifest)
     if not manifest.is_file():
-        raise PackagingError(f"Missing {manifest}. Place the complete Atlas Runtime kit beside packager.py")
+        raise PackagingError(f"Missing {manifest}. Place the complete runtime kit beside packager.py")
     hashes = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
         checksum, _, name = line.partition("  ")
@@ -272,7 +275,7 @@ def publish(items: list[tuple[Path, Path]], overwrite: bool) -> None:
             if final.exists():
                 if not overwrite:
                     raise PackagingError(f"Output appeared during the build: {final}")
-                backup = final.with_name(f".atlas-{uuid.uuid4().hex}.previous")
+                backup = final.with_name(f".package-{uuid.uuid4().hex}.previous")
                 final.rename(backup)
                 backups.append((backup, final))
             staged.rename(final)
@@ -319,7 +322,7 @@ def package(args: argparse.Namespace) -> None:
     validate_layout(files, folders)
 
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".atlas-", dir=output) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as temporary:
         work = Path(temporary)
         stage = work / "game"
         stage.mkdir()

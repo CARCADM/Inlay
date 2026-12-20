@@ -1,8 +1,0 @@
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/LuaRuntime.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/luac.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/Launcher.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/edit_cache.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/rebuild_cache.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/list_install_components.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/install.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/shadow-launcher/CMakeFiles/install/local.dir

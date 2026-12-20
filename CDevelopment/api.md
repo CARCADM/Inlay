@@ -1,17 +1,17 @@
-# AtlasEngine C++ development
+# Inlay C++ development
 
-Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the kit in your editor and edit [project/main.cpp](project/main.cpp) and [project/assets/](project/assets/). You can rename the project folder and pass its new name to the build script. The C++ workflow gives you direct control of the application loop and native APIs. Lua is AtlasEngine's primary scene-authoring workflow and ships separately in LuaDevelopment.zip.
+Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the kit in your editor and edit [project/main.cpp](project/main.cpp) and [project/assets/](project/assets/). You can rename the project folder and pass its new name to the build script. The C++ workflow gives you direct control of the application loop and native APIs. Lua is Inlay's primary scene-authoring workflow and ships separately in LuaDevelopment.zip.
 
 ## C++ API
 
-The included SDK supplies AtlasLib.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake and Ninja. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.
+The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake and Ninja. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.
 
 ~~~powershell
 .\build.bat project
 .\build\project\Game.exe
 ~~~
 
-For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(AtlasEngine CONFIG REQUIRED) and link Atlas::AtlasEngine. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Recompile existing native projects with the matching headers, import library and DLL because the Material and SceneLighting layouts changed.
+For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Recompile existing native projects with the matching headers, import library and DLL because the Material and SceneLighting layouts changed.
 
 The release starter opens an empty window. The recommended workspace is below. Put reusable implementation files in `src/`, add them to `add_executable` and place headers in `include/`. Asset subfolders are optional. The first example uses your own image.
 
@@ -33,14 +33,14 @@ The starter uses the source assets during development. For distribution, copy yo
 This complete `main.cpp` draws a square. Save your image at `project/assets/textures/brick.jpg` first. Press **F** to turn it around and **C** to toggle culling. With culling on, the back disappears. With culling off, the back shows a mirrored image.
 
 ```cpp
-#include "AtlasLib.hpp"
+#include "Inlay.hpp"
 #include <exception>
 #include <iostream>
 
 int main()
 {
     try {
-        Assets::setRoot(ATLAS_ASSET_DIR);
+        Assets::setRoot(GAME_ASSET_DIR);
         Window window("Textured square");
         Core::setBackfaceCulling(true);
 
@@ -77,7 +77,7 @@ int main()
 
 Create the window first and keep it alive until the meshes, textures, shaders and shader compilers have been destroyed. Use the main thread. Load assets once before the loop. Transform and material edits persist, and each `draw()` applies only to the current frame.
 
-The starter CMake project defines `ATLAS_ASSET_DIR` as its source directory’s `assets/` folder. In another application, pass your own asset directory to `Assets::setRoot()`. The default is `assets/` beneath the working directory. `Assets::resolve()` accepts either slash and rejects absolute paths and paths that escape the root.
+The starter CMake project defines `GAME_ASSET_DIR` as its source directory’s `assets/` folder. In another application, pass your own asset directory to `Assets::setRoot()`. The default is `assets/` beneath the working directory. `Assets::resolve()` accepts either slash and rejects absolute paths and paths that escape the root.
 
 ### GameObjects
 
@@ -122,7 +122,7 @@ Use `GameObject panel(Renderer::rectangle())` for a visual or `GameObject player
 
 ### Draw buffer
 
-Register a mesh once to draw it just before each drawable window swaps. Call `beginFrame()` to clear the window and `present()` when ready. Buffered meshes draw in registration order after any immediate draws. Set an active `SceneLighting` to use scene lights and [automatic shadows](#scene-shadows) for buffered 3D meshes. Without a scene they use per-mesh fallback lighting.
+Register a mesh once to draw it just before each drawable window swaps. Call `beginFrame()` to clear the window and `present()` when ready. Buffered draws follow immediate draws. Each presentation draws opaque and cutout 3D meshes first, then blended 3D meshes from far to near using the transformed center of each mesh’s bounds. Equal depths keep registration order. 2D meshes keep their original slots. For immediate rendering, submit opaque meshes first and blended meshes back to front. Intersecting translucent meshes may need to be split for accurate sorting. Set an active `SceneLighting` to use scene lights and [automatic shadows](#scene-shadows) for buffered 3D meshes. Without a scene they use per-mesh fallback lighting.
 
 ```cpp
 auto mesh = Renderer::rectangle();
@@ -197,7 +197,13 @@ box.lighting.direction = {-0.5f, -1.0f, -0.8f};
 
 Use finite, nonnegative RGB values. For draws without scene lighting, each renderer uses its own `lighting.direction` (the world-space direction the light travels), `lighting.color`, and `lighting.ambientColor`. Use a finite, nonzero direction. The built-in 2D shader is unlit.
 
-**`resetMaterial()` clears all texture slots** and restores the original shader and material defaults. It leaves the UV region, transform and lighting alone. For transparency, draw opaque meshes first, then transparent ones from farthest to nearest. Reduced opacity or a sampled image with translucent pixels enables blending and temporarily disables depth writes.
+**`resetMaterial()` clears all texture slots** and restores the original shader and material defaults. It leaves the UV region, transform and lighting alone.
+
+`alphaCutoff` defaults to 0, which allows translucent surfaces to blend with depth writes temporarily disabled. Set a value in (0, 1] for fences, leaves or other cutouts. Built-in shaders discard pixels where opacity times the sampled base texture and cubemap alpha falls below the threshold. Surviving pixels are opaque and follow the configured depth settings. The shadow pass uses the same mask and UV region. Custom fragment shaders should implement the same comparison with `material.alphaCutoff` and `discard`.
+
+Repeated loads of a resolved path or an ordered set of cubemap faces share the live GPU image. Each slot keeps independent wrapping, filtering and mipmap settings. The cache holds weak references, so a later request reloads from disk once the last owner releases the image.
+
+Use `mesh.material.alphaCutoff = 0.5f;` to enable a cutout.
 
 ### Physically based materials
 
@@ -341,13 +347,14 @@ The DrawBuffer prepares shadows for participating directional, point and spot li
 | --- | --- | --- |
 | Light `castShadows` | `true` | Allow geometry to block this light. |
 | Light `receiveShadows` | `true` | Apply occlusion to the light's contribution on receiving surfaces. |
-| Material `castShadows` | `true` | Include this opaque 3D mesh in the caster set. |
+| Material `castShadows` | `true` | Include this opaque or cutout 3D mesh in the caster set. |
 | Material `receiveShadows` | `true` | Shade this 3D surface using participating lights' shadows. |
 | Light `shadowStrength` | `1` | Fraction of direct light removed in full shadow, from 0 to 1. |
 | Light `shadowBias` | `0.00005` | Normalized depth offset from 0 to 1. Increase slightly to reduce self-shadow speckles. Excess bias separates shadows from objects. |
+| Light `shadowPriority` | `0` | Signed 32-bit integer. Higher numbers claim shadow faces first. |
 | Light `shadowFilterRadius` | `1` | Use 0 for a hard edge, 1 for 3×3 filtering or 2 for 5×5 filtering. |
 
-Both light flags must be enabled. A caster needs its material's `castShadows`, and a receiver needs its material's `receiveShadows`. These can be different objects. A mesh needs both flags to shadow itself. Transparent meshes and 2D shapes never cast. A light with either flag disabled or zero shadow strength still illuminates the scene.
+Both light flags must be enabled. A caster needs its material's `castShadows`, and a receiver needs its material's `receiveShadows`. These can be different objects. A mesh needs both flags to shadow itself. Only opaque and cutout 3D meshes cast shadows. A light with either flag disabled or zero shadow strength still illuminates the scene.
 
 In this example the floor receives shadows from the cube. The scene owns a copy of each light. Edit that copy by ID after adding it.
 
@@ -362,6 +369,7 @@ lamp.transform.position = {2, 3, 1};
 const auto lampId = scene.addLight(lamp);
 scene.light(lampId).shadowStrength = 0.8f;
 scene.light(lampId).shadowFilterRadius = 2;
+scene.light(lampId).shadowPriority = 10;
 floor.material.castShadows = false;
 Renderer::setDrawBufferScene(&scene);
 Renderer::RegisterRenderable(floor);
@@ -370,7 +378,7 @@ Renderer::RegisterRenderable(cube);
 
 The DrawBuffer borrows the scene until it is destroyed or replaced. Pass `nullptr` to restore fallback lighting.
 
-The default budget is 96 shadow faces, capped by the GPU array-layer limit. Atlas considers lights in insertion order and skips shadow allocation for lights whose faces do not fit. They still illuminate the scene. Zero disables shadow maps. Set `scene.shadowLayerBudget` to a nonnegative integer.
+The default budget is 96 shadow faces, capped by the GPU array-layer limit. Inlay considers eligible lights by descending `shadowPriority` with insertion order breaking ties. If a light needs more faces than remain, Inlay tries the next light. Zero-intensity lights keep their scene indices and skip built-in shading and shadow allocation. Lights outside the budget still illuminate the scene. A budget of zero disables shadow maps. Set `scene.shadowLayerBudget` to a nonnegative integer.
 
 Directional bounds default to `{-10, -5, -10}` through `{10, 10, 10}` in world units. Local lights use their own position and range, with a near plane at 0.1% of range. A spotlight also uses its rotation and outer half angle. Resolution defaults to 1024 × 1024 per view. Point lights and spotlights with an outer half angle of at least 85° use six views each. Other lights use one. Lower resolution or disable shadows on fill lights to reduce GPU memory use.
 
@@ -387,22 +395,75 @@ floor.draw(scene, shadows);
 cube.draw(scene, shadows);
 ```
 
-The existing `DirectionalShadowMap` name and `prepare(scene, sunId, bounds, casters, resolution)` overload remain available for selecting a single directional light. DrawBuffer registrations and immediate caster lists are independent. Rebuild native applications against the matching SDK headers and DLL after the change to the `Light` structure.
+The existing `DirectionalShadowMap` name and `prepare(scene, sunId, bounds, casters, resolution)` overload remain available for selecting a single directional light. DrawBuffer registrations and immediate caster lists are independent. Rebuild native applications against the matching SDK headers and DLL after changes to `Light`, `Material` and `Renderer` layouts.
 
 ### Shaders
 
+#### SiSL and disk caching
+
+Use a single asset path such as `shaders/surface.sisl` for a Simple Shader Language program. Save its stages as `assets/shaders/surface.vert.sisl` and `assets/shaders/surface.frag.sisl`. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.
+
+Use `vec3 position`, `vec3 normal` and `vec2 texCoord` (or `uv`) for mesh inputs. Write `out vec4 clipPosition;`. Matching vertex outputs and fragment inputs share a name and type. Inlay supplies `model`, `viewProjection`, `normalMatrix`, `uvScale`, `uvOffset`, `cameraPosition`, `lightDirection`, `lightColor`, `lightAmbientColor` and `sceneAmbientColor`. Declare material fields directly by name, for example `uniform vec3 baseColor;` and `uniform float opacity;`. Use `albedo` or `surfaceTexture` for the base image. Other supported textures are `normalMap`, `metallicMap`, `roughnessMap`, `occlusionMap` and `emissiveMap`. Each slot uses its material sampling settings and accepts one sampler. Inlay rejects unknown uniform and texture bindings.
+
+Inlay embeds the unlit, metallic-roughness and shadow-depth SiSL shaders in the DLL. Default materials work without shader assets. Use the same bindings in custom SiSL files. Declare only the inputs you need.
+
+| SiSL declaration | What Inlay supplies |
+| --- | --- |
+| `uniform textureCube surfaceCubemap;` | The six material faces. Sample with a local direction. |
+| `uniform bool hasTexture2D;`, `uniform bool hasCubemap;` | Whether each base image is bound. |
+| `uniform bool hasNormalMap;` | Presence of the normal map. Use `hasMetallicMap`, `hasRoughnessMap`, `hasOcclusionMap` and `hasEmissiveMap` for the other slots. |
+| `uniform int sceneLightCount;` | Number of scene lights. Zero means an empty scene. A negative count selects the renderer’s fallback light. |
+| `uniform bool receiveShadows;` | Whether this draw receives the prepared scene shadows. |
+| `uniform texture2DArray shadowMaps;` | Depth layers. Use `textureSize` and `texelFetch` with a sampler and integer mip `0i`. |
+
+To read the dynamic light buffer, place these declarations inside your stage. The name `lights`, slot, field types and field order must match. Each record occupies 144 bytes.
+
+```sisl
+struct SceneLight {
+    vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
+    vec4 directionRange;  // xyz travel direction, w range
+    vec4 colorIntensity;  // rgb linear color, w intensity
+    vec4 spotCosines;     // xy inner and outer cosine
+    vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
+    mat4 shadowMatrix;
+}
+storage readonly SceneLight lights[] binding(0);
+uniform int sceneLightCount;
+```
+
+Iterate with `for (let i = 0i; i < sceneLightCount; ++i)`. For shadow data, check `receiveShadows` and skip a zero `lights[i].shadowSettings.x`. A positive value identifies one projected layer. A negative value identifies six consecutive faces in +X, −X, +Y, −Y, +Z, −Z order. Start at `int(abs(layer)) - 1i`. Six-face projections use light-relative coordinates rotated into the chosen face.
+
+Legacy light arrays (`sceneLightPositionType`, `sceneLightDirectionRange`, `sceneLightColorIntensity`, `sceneLightSpotCosines`, `shadowSettings` and `shadowMatrices`) support up to 16 entries. They limit the active count to the shortest active array. The legacy directional path uses `directionalShadowMap`, `shadowViewProjection` and `shadowLightIndex`. Use the storage buffer for larger scenes.
+
+Windows enables disk caching by default in `.shader-cache/` next to `assets/`. SiSL entries use the `.sislc` extension. Inlay fingerprints both stage sources, including embedded sources for built-ins. A valid hit restores the program and its bindings, skipping SiSL parsing, validation, translation and driver compilation. An edit, GPU or driver change, or damaged binary causes a rebuild. A successful rebuild replaces the previous version of that shader. The first run after this cache format upgrade recompiles older entries.
+
+Inlay removes entries unused for 30 days and evicts older programs to keep the cache within 256 entries and 128 MiB. Locked files may delay cleanup. The switch controls disk reads, writes and cleanup for subsequent loads and reloads across the process. Live program sharing still applies. You can delete the folder with the application closed.
+
+After creating a window, assign the sample to a mesh.
+
+```cpp
+Shader::setCacheEnabled(false); // Optional. Omit to use the disk cache.
+auto shader = Shader::load("shaders/surface.sisl");
+mesh.material.shader = shader;
+mesh.material.texture2D.image = Texture::load2D("TextTexture.jpg");
+bool enabled = Shader::cacheEnabled();
+bool restored = shader.loadedFromCache();
+```
+
+#### Custom GLSL programs
+
 ```cpp
 ShaderCompiler shaders;
-wall.material.shader = shaders.registerShader("shaders/example.atlas");
+wall.material.shader = shaders.registerShader("shaders/example.inlay");
 // Switch back later without losing the image.
 wall.material.shader = ShaderCompiler::builtin2D();
 ```
 
-`ShaderCompiler::builtin3D()` selects the lit 3D shader. `Shader::valid()` reports whether a handle references a compiled program. A compiler caches successful registrations by resolved path. Restart the scene or use a fresh compiler to pick up file changes.
+`ShaderCompiler::builtin3D()` selects the lit 3D shader. `Shader::valid()` reports whether a handle references a compiled program. A compiler caches successful registrations by resolved path. Use `wall.material.shader.reload();` on a file-backed shader or `shaders.reloadShader("shaders/example.inlay");` on its compiler. Reload on the main thread with a current window. Successful reload updates every copy of that program. Failures throw and preserve the previous program, including when switching between graphics and compute. The compiler registers an uncached path on first use.
 
-A graphics `.atlas` file needs exactly one `#stage vertex` and one `#stage fragment`. Add one optional `#stage geometry` using `layout(triangles) in;`. A compute file contains only `#stage compute`. Use each marker on its own line. Each section has its own GLSL source and version directive. Blank lines and `//` comments may precede the first stage. Existing GLSL 330 graphics shaders still work. Use GLSL 430 for compute and shader storage. Errors identify the asset and the offending section or link step.
+A graphics `.inlay` file needs exactly one `#stage vertex` and one `#stage fragment`. Add one optional `#stage geometry` using `layout(triangles) in;`. A compute file contains only `#stage compute`. Use each marker on its own line. Each section has its own GLSL source and version directive. Blank lines and `//` comments may precede the first stage. Existing GLSL 330 graphics shaders still work. Use GLSL 430 for compute and shader storage. Errors identify the asset and the offending section or link step.
 
-Save this graphics program as `assets/shaders/example.atlas`. The middle stage forwards one triangle. Remove that entire stage for a two-stage program with the same output.
+Save this graphics program as `assets/shaders/example.inlay`. The middle stage forwards one triangle. Remove that entire stage for a two-stage program with the same output.
 
 ```glsl
 #stage vertex
@@ -435,7 +496,7 @@ void main() {
 }
 ```
 
-Save this compute example as `assets/shaders/double.atlas`.
+Save this compute example as `assets/shaders/double.inlay`.
 
 ```glsl
 #stage compute
@@ -451,7 +512,7 @@ void main() {
 Dispatch takes a nonempty array of floats and optional **workgroup counts** X, Y, Z, each defaulting to 1. One group above runs eight invocations. For larger arrays round the group count up and guard the last group. Keep accesses in bounds and use only the provided buffer. Dispatch waits for GPU readback and returns a fresh array. Prefer setup or occasional batch work over per-object dispatches. Only graphics programs can be assigned to materials. Create a window before loading programs.
 
 ```cpp
-auto program = Shader::load("shaders/double.atlas");
+auto program = Shader::load("shaders/double.inlay");
 if (program.isCompute()) {
     const auto doubled = program.dispatch({1.0f, 2.0f, 3.0f});  // 2, 4, 6
 }
@@ -466,7 +527,7 @@ The renderer uploads one shader storage buffer per scene. Each record is 144 byt
 Custom GLSL 430 graphics shaders can read the same data. Keep the block name, layout and field order exactly as shown.
 
 ```glsl
-struct AtlasLight {
+struct SceneLight {
     vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
     vec4 directionRange;  // xyz travel direction, w range
     vec4 colorIntensity;  // rgb linear color, w intensity
@@ -474,7 +535,7 @@ struct AtlasLight {
     vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
     mat4 shadowMatrix;
 };
-layout(std430, binding = 0) readonly buffer AtlasLights { AtlasLight lights[]; };
+layout(std430, binding = 0) readonly buffer SceneLights { SceneLight lights[]; };
 uniform int sceneLightCount;
 uniform vec3 sceneAmbientColor;
 uniform bool receiveShadows;
@@ -493,7 +554,7 @@ Declare only the inputs you use. Match the attribute locations and the exact uni
 | `mat3` | `normalMatrix` |
 | `vec3` | `cameraPosition`, `lightDirection`, `lightColor`, `lightAmbientColor` |
 | `vec3` material fields | `material.baseColor`, `material.ambientColor`, `material.diffuseColor`, `material.specularColor`, `material.emissiveColor` |
-| `float` material fields | `material.shininess`, `material.opacity`, `material.metallic`, `material.roughness`, `material.ambientOcclusion`, `material.emissiveStrength`, `material.normalScale` |
+| `float` material fields | `material.shininess`, `material.opacity`, `material.alphaCutoff`, `material.metallic`, `material.roughness`, `material.ambientOcclusion`, `material.emissiveStrength`, `material.normalScale` |
 | `sampler2D` | `normalMap`, `metallicMap`, `roughnessMap`, `occlusionMap`, `emissiveMap` on units 4 through 8 |
 | `bool` | `hasNormalMap`, `hasMetallicMap`, `hasRoughnessMap`, `hasOcclusionMap`, `hasEmissiveMap` |
 | `vec2` | `uvOffset`, `uvScale` |
@@ -604,7 +665,7 @@ For an independent timer, keep a `FrameClock` and call `tick()` when that system
 
 ### Physics world
 
-Include `AtlasLib.hpp` and keep a `PhysicsWorld` alive across frames. Use each world on a single thread. The engine DLL contains the solver. Include the bundled Jolt license with redistributed builds.
+Include `Inlay.hpp` and keep a `PhysicsWorld` alive across frames. Use each world on a single thread. The engine DLL contains the solver. Include the bundled Jolt license with redistributed builds.
 
 ```cpp
 PhysicsWorld world;
@@ -629,7 +690,7 @@ The world copies each body. Zero mass creates a static collider. Dynamic bodies 
 
 A gravity factor of zero lets the player fly. Restitution uses the lower value of each pair. Set it on both surfaces to get a bounce. Simulation requires positive radii and box dimensions. The standalone queries also accept zero dimensions.
 
-Step once per update with elapsed seconds in [0, 1]. Atlas subdivides the interval into steps of at most 1/120 second. The solver handles collision response automatically. Each world accepts up to 1024 bodies and reports an error if it runs out of body or contact capacity. IDs belong to one world and expire on removal. The textured cube tumbles freely. The orange crate slides and spins around Y with X and Z locked. Press **Space** to replay or **G** to toggle crate friction between 0.8 and 0 and restart the comparison.
+Step once per update with elapsed seconds in [0, 1]. Inlay subdivides the interval into steps of at most 1/120 second. The solver handles collision response automatically. Each world accepts up to 1024 bodies and reports an error if it runs out of body or contact capacity. IDs belong to one world and expire on removal. The textured cube tumbles freely. The orange crate slides and spins around Y with X and Z locked. Press **Space** to replay or **G** to toggle crate friction between 0.8 and 0 and restart the comparison.
 
 `addBody(object, gravityFactor)` defaults to a factor of 1. `body(id)` returns a detached PhysicsObject snapshot. Use `setVelocity(id, velocity)` or `resetBody(id, position, velocity)` on dynamic bodies. Reset restores the registered orientation and clears spin. Omitting the reset velocity also clears linear motion. Use `world.setAngularVelocity(id, {0, 5, 0})` to restart spin or `world.setFriction(id, 0.8f)` to change grip on either a static or dynamic body. Read the current orientation from `world.body(id).transform.rotation` and spin from `world.body(id).angularVelocity`. `hadContact(a, b)` reads the last solver substep. Sleeping pairs can disappear from this contact cache. Use `Collision::overlaps` for a geometric test. `removeBody(id)` returns false for an unknown ID. Other ID lookups throw.
 

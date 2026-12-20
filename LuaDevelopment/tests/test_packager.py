@@ -27,10 +27,10 @@ def snapshot(directory):
     }
 
 
-@unittest.skipUnless(os.name == "nt", "The Atlas runtime targets Windows x64")
+@unittest.skipUnless(os.name == "nt", "The Inlay runtime targets Windows x64")
 class GamePackaging(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="Atlas packaging ")
+        temporary = tempfile.TemporaryDirectory(prefix="Inlay packaging ")
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
         self.project = self.workspace / "Tiny Game"
@@ -107,7 +107,7 @@ class GamePackaging(unittest.TestCase):
             self.assertIn(error, result.stderr)
 
     def launch(self, directory, *command):
-        # Verify multiple frames then close the actual Atlas window via its normal close event.
+        # Verify multiple frames then close the actual Inlay window via its normal close event.
         user32 = ctypes.WinDLL("user32")
         find_window = user32.FindWindowW
         find_window.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -231,7 +231,7 @@ class GamePackaging(unittest.TestCase):
     def test_lua_bindings_and_custom_asset_paths(self):
         source = ROOT / "project/assets"
         self.write("assets/levels/Room.lua", 'return {name="Room"}')
-        self.write("assets/levels/paint.atlas", (source / "shaders/example.atlas").read_text())
+        self.write("assets/levels/paint.inlay", (source / "shaders/example.inlay").read_text())
         shutil.copyfile(source / "TextTexture.jpg", self.project / "assets/levels/wall.jpg")
         self.write("Main.lua", r"""
             assert(require("levels.Room").name == "Room")
@@ -240,7 +240,7 @@ class GamePackaging(unittest.TestCase):
             return {scripts = {{
                 Start = function()
                     assert(not pcall(Renderer.create, "cube", {texture="../Main.lua"}))
-                    mesh = Renderer.create("cube", {texture=[[levels\wall.jpg]], shader="levels/paint.atlas"})
+                    mesh = Renderer.create("cube", {texture=[[levels\wall.jpg]], shader="levels/paint.inlay"})
                     Renderer.culling(true)
                     Renderer.ambient({0.3,0.3,0.3})
                     local light = Renderer.addLight({type="point"})
@@ -285,7 +285,7 @@ class GamePackaging(unittest.TestCase):
         kit = self.workspace / "Copied tools"
         shutil.copytree(ROOT / "Runtime", kit / "Runtime")
         tool = Path(shutil.copy(ROOT / "packager.py", kit))
-        for name in ("Launcher.exe", "AtlasEngine.dll", "vcruntime140.dll", "luac.exe"):
+        for name in ("Launcher.exe", "Inlay.dll", "vcruntime140.dll", "luac.exe"):
             binary = kit / "Runtime" / name
             moved = binary.rename(kit / "missing")
             self.package(tool=tool, error=name)
@@ -303,8 +303,8 @@ class GamePackaging(unittest.TestCase):
         junction = self.project / "Assets/Link"
         # Windows mount points are reparse points even without symlink privileges.
         subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                        "New-Item -ItemType Junction -Path $env:ATLAS_LINK -Target $env:ATLAS_TARGET"],
-                       env=dict(os.environ, ATLAS_LINK=str(junction), ATLAS_TARGET=str(outside)),
+                        "New-Item -ItemType Junction -Path $env:ENGINE_LINK -Target $env:ENGINE_TARGET"],
+                       env=dict(os.environ, ENGINE_LINK=str(junction), ENGINE_TARGET=str(outside)),
                        check=True, capture_output=True)
         self.package(error="junctions")
         self.assertFalse(self.build.exists())
@@ -325,7 +325,7 @@ class GamePackaging(unittest.TestCase):
         self.package("--overwrite", "--zip", error="unrelated ZIP")
         self.assertEqual(snapshot(self.build.parent), before)
         self.build.mkdir()
-        (self.build / "AtlasEngine.dll").write_bytes(b"keep")
+        (self.build / "Inlay.dll").write_bytes(b"keep")
         before = snapshot(self.build.parent)
         self.package("--overwrite", error="unrelated directory")
         self.assertEqual(snapshot(self.build.parent), before)

@@ -3,7 +3,7 @@ setlocal
 pushd "%~dp0" || exit /b 1
 
 if not exist "Runtime\Launcher.exe" goto incomplete
-if not exist "Definitions\AtlasLib.lua" goto incomplete
+if not exist "Definitions\Inlay.lua" goto incomplete
 if not exist ".luarc.json" goto incomplete
 where code.cmd >nul 2>&1
 if errorlevel 1 (

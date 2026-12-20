@@ -1,8 +1,0 @@
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/LuaRuntime.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/luac.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/Launcher.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/edit_cache.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/rebuild_cache.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/list_install_components.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/install.dir
-C:/Users/mottc/Desktop/AtlasEngine/AtlasEngine/build/lua-api-review/CMakeFiles/install/local.dir

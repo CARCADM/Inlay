@@ -1,4 +1,4 @@
-#include "AtlasLib.hpp"
+#include "Inlay.hpp"
 #include "lighting.hpp"
 #include <string_view>
 
@@ -63,7 +63,7 @@ PhysicsObject staticBox(Vector position, Vector size, float restitution = 0.0f)
 // Declare the window first so the meshes are destroyed before it.
 void runScene()
 {
-    Window mainWindow("AtlasEngine Playground | WASD: move | Space: replay | G: toggle grip | 1/2/3: lights",
+    Window mainWindow("Inlay Playground | WASD: move | Space: replay | G: toggle grip | 1/2/3: lights",
                       960, 640, WindowFlags::Resizable);
     Core::setBackfaceCulling(true);
 
@@ -84,7 +84,7 @@ void runScene()
 
     ShaderCompiler shaders;
     Material custom;
-    custom.shader = shaders.registerShader("shaders/example.atlas");
+    custom.shader = shaders.registerShader("shaders/example.inlay");
     custom.baseColor = {0.9f, 0.12f, 0.16f};
     GameObject triangleObject(Renderer::triangle());
     auto& triangle = triangleObject.renderable();

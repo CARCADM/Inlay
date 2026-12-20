@@ -1,6 +1,0 @@
-add_library(AtlasGameplay OBJECT source/GameObject.cpp)
-add_library(Atlas::Gameplay ALIAS AtlasGameplay)
-target_compile_definitions(AtlasGameplay PRIVATE ATLAS_ENGINE_BUILD)
-set_target_properties(AtlasGameplay PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-target_include_directories(AtlasGameplay PUBLIC header)
-target_link_libraries(AtlasGameplay PUBLIC Atlas::Renderer Atlas::Physics)
