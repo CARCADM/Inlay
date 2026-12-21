@@ -40,6 +40,8 @@ private:
     explicit Shader(std::shared_ptr<State> state) : state_(std::move(state)) {}
     friend class ShaderCompiler;
     friend class Renderer;
+    friend class PresentationPass;
+    friend class HiZ;
     friend class DirectionalShadowMap;
 };
 
@@ -55,6 +57,8 @@ public:
     /** @brief Shared SiSL metallic-roughness PBR shader for directional, point and spot lighting. */
     static ENGINE_API Shader builtin3D();
 private:
+    friend class PresentationPass;
+    friend class HiZ;
     friend class DirectionalShadowMap;
     static Shader shadowDepth();
     static Shader compile(const std::string& vertex, const std::string& fragment, const std::string& label,

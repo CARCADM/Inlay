@@ -68,4 +68,12 @@ void Core::setBackfaceCulling(bool enabled)
     setGraphicsSettings(settings);
 }
 
-void Core::resetGraphicsSettings() { setGraphicsSettings({}); }
+void Core::resetGraphicsSettings()
+{
+    setGraphicsSettings({});
+    setMSAA(0);
+    setOcclusionCulling(false);
+    setGamma(1.0f);
+    setHDR({});
+    setBloom({});
+}

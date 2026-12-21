@@ -1,6 +1,18 @@
 -- Switch to the physics and input playground by setting this to true.
 local physics = false
 
+local sky = {}
+function sky.Start()
+    Renderer.setSkybox({
+        cubemap = {
+            positiveX = "sky/px.png", negativeX = "sky/nx.png",
+            positiveY = "sky/py.png", negativeY = "sky/ny.png",
+            positiveZ = "sky/pz.png", negativeZ = "sky/nz.png"
+        },
+        intensity = 0.85
+    })
+end
+
 ---@type InlayApplication
 local game = {
     window = {
@@ -8,7 +20,7 @@ local game = {
             or "Inlay | Roughness increases right | Metal at top | Space toggles 24 lamps",
         width = 1080, height = 720, vsync = true
     },
-    scripts = { (require(physics and "scripts.Playground" or "scripts.Lighting")) }
+    scripts = { sky, (require(physics and "scripts.Playground" or "scripts.Lighting")) }
 }
 
 return game

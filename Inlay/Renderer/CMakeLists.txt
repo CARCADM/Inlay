@@ -11,12 +11,17 @@ embedStage(litVertex lit.vert)
 embedStage(unlitFragment unlit.frag)
 embedStage(litFragment lit.frag)
 embedStage(shadowFragment shadow.frag)
+embedStage(outputVertex output.vert)
+embedStage(outputFragment output.frag)
+embedStage(bloomFragment bloom.frag)
 configure_file(header/private/builtinShaders.hpp.in generated/builtinShaders.hpp @ONLY)
 
 add_library(EngineRenderer OBJECT
     source/assets.cpp
     source/core.cpp
+    source/framebuffer.cpp
     source/light.cpp
+    source/occlusion.cpp
     source/renderer.cpp
     source/shader.cpp
     source/shaderCache.cpp

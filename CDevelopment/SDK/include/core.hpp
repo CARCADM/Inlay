@@ -13,6 +13,20 @@ enum class DepthComparison { Less, LessEqual };
 /** @brief Select basic triangle rasterization. */
 enum class RasterMode { Fill, Wireframe };
 
+/** @brief Scene-linear lighting with final Reinhard tone mapping. Exposure multiplies radiance. */
+struct HDRSettings {
+    bool enabled = false;
+    float exposure = 1.0f;
+};
+
+/** @brief Glow from scene luminance above threshold. Radius scales the Gaussian sample spacing. */
+struct BloomSettings {
+    bool enabled = false;
+    float threshold = 1.0f;
+    float intensity = 0.15f;
+    float radius = 1.0f;
+};
+
 /** @brief Graphics state shared by all windows in the current engine session. */
 struct GraphicsSettings {
     /** @warning Enabling culling hides back sides of 2D meshes and triangles with reversed winding. Negative scale can reverse winding. */
@@ -32,6 +46,28 @@ struct GraphicsSettings {
 /** @brief Configure the shared render context on the main thread after creating a Window. */
 class Core {
 public:
+    /** @brief Configure the next frame across windows. Exposure must be finite and positive. */
+    static ENGINE_API void setHDR(const HDRSettings& settings);
+    /** @brief Copy the requested HDR settings. */
+    static ENGINE_API HDRSettings hdr();
+    /** @brief Configure bloom. Threshold and intensity must be nonnegative, radius in (0, 4]. */
+    static ENGINE_API void setBloom(const BloomSettings& settings);
+    /** @brief Copy the requested bloom settings. */
+    static ENGINE_API BloomSettings bloom();
+    /** @brief Request 0 (off), 2, 4 or 8 samples for subsequent beginFrame calls across all windows.
+     *  Throws for unsupported color/depth sample counts. Higher settings use more GPU memory. */
+    static ENGINE_API void setMSAA(int samples);
+    /** @brief Configured sample count. Zero by default. */
+    static ENGINE_API int msaa();
+    /** @brief Enable current-frame hierarchical depth culling from the next beginFrame.
+     *  Off by default. Draw opaque occluders first for immediate draws. May incur GPU readbacks. */
+    static ENGINE_API void setOcclusionCulling(bool enabled);
+    /** @brief Requested Hi-Z setting, shared across windows. Depth is private to each window. */
+    static ENGINE_API bool occlusionCulling();
+    /** @brief Apply a positive finite display gamma to resolved RGB. 1 preserves existing output. */
+    static ENGINE_API void setGamma(float gamma);
+    /** @brief Current display adjustment, shared by all windows. */
+    static ENGINE_API float gamma();
     /** @brief Get the configured graphics settings. Throws if there is no current context. */
     static ENGINE_API GraphicsSettings graphicsSettings();
     /** @brief Validate and apply settings for subsequent draws in every window. */

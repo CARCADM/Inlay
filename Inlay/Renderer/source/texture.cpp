@@ -1,6 +1,7 @@
 #include "texture.hpp"
 
 #include "assets.hpp"
+#include "windowpresentation.hpp"
 
 #include <glad/gl.h>
 #include <algorithm>
@@ -19,6 +20,15 @@
 #include <stb_image.h>
 
 namespace {
+struct TexturePool {
+    std::uint64_t budget = 0;
+    std::uint64_t used = 0;
+    std::uint64_t count = 0;
+    std::uint64_t clock = 0;
+};
+
+TexturePool pool;
+
 struct Image {
     int width = 0;
     int height = 0;
@@ -98,6 +108,9 @@ struct Texture::State {
         return images;
     }
 
+    std::uint64_t bytes = 0;
+    std::uint64_t lastUse = 0;
+    std::uint64_t revision = 0;
     Paths paths;
     std::map<SamplerKey, GLuint> samplers;
     GLuint id = 0;
@@ -109,8 +122,29 @@ struct Texture::State {
     ~State()
     {
         if (!paths.empty()) cache().erase(paths);
+        release();
+    }
+
+    bool release() noexcept
+    {
+        if (!id) return false;
         for (const auto& sampler : samplers) glDeleteSamplers(1, &sampler.second);
-        if (id) glDeleteTextures(1, &id);
+        samplers.clear();
+        glDeleteTextures(1, &id);
+        id = 0;
+        pool.used -= bytes;
+        --pool.count;
+        // Cached cutout shadows must recheck the alpha mask after an unload.
+        ++revision;
+        return true;
+    }
+
+    static void shutdown() noexcept
+    {
+        for (const auto& entry : cache()) {
+            if (auto state = entry.second.lock()) state->release();
+        }
+        pool = {};
     }
 
     GLuint sampler(const TextureSampling& settings)
@@ -132,38 +166,71 @@ struct Texture::State {
 
     static Texture load(GLenum target, std::initializer_list<std::string> filenames)
     {
-        if (!glad_glGenTextures || !glGetString(GL_VERSION))
-            throw std::runtime_error("Create a Window before loading textures");
         // One resolved path identifies a 2D image. Six ordered paths identify a cubemap.
         Paths paths;
         for (const auto& name : filenames) paths.push_back(Assets::resolve(name));
         const auto found = cache().find(paths);
         if (found != cache().end()) {
-            if (auto shared = found->second.lock()) return Texture(std::move(shared));
+            if (auto shared = found->second.lock()) {
+                shared->ensureResident();
+                return Texture(std::move(shared));
+            }
         }
+        auto state = std::make_shared<State>(target);
+        state->paths = std::move(paths);
+        state->ensureResident();
+        cache()[state->paths] = state;
+        return Texture(std::move(state));
+    }
+
+    void ensureResident()
+    {
+        if (!id) upload();
+        lastUse = ++pool.clock;
+    }
+
+    void upload()
+    {
+        if (!glad_glGenTextures || !glGetString(GL_VERSION))
+            throw std::runtime_error("Create a Window before loading textures");
         const bool cube = target == GL_TEXTURE_CUBE_MAP;
         GLint maximumSize = 0;
         glGetIntegerv(cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maximumSize);
-        auto state = std::make_shared<State>(target);
+        bool hasAlpha = false;
         std::vector<Image> images;
         for (const auto& path : paths) {
             auto image = readImage(path, maximumSize);
             if (cube && (image.width != image.height ||
                          (!images.empty() && image.width != images.front().width)))
                 throw std::invalid_argument("Cubemap faces must be equally sized squares: '" + path.u8string() + "'");
-            state->transparent |= image.transparent;
+            hasAlpha |= image.transparent;
             images.push_back(std::move(image));
         }
-        state->width = images.front().width;
-        state->height = images.front().height;
-        for (int size = std::max(state->width, state->height); size > 0; size /= 2)
-            ++state->levels;
+        // Compute the exact RGBA8 payload, including rectangular and odd-sized mip chains.
+        int w = images.front().width;
+        int h = images.front().height;
+        int mipCount = 0;
+        std::uint64_t required = 0;
+        for (;;) {
+            required += std::uint64_t(w) * h * 4 * images.size();
+            ++mipCount;
+            if (w == 1 && h == 1) break;
+            w = std::max(1, w / 2);
+            h = std::max(1, h / 2);
+        }
+        const auto filename = paths.front().u8string();
+        if (pool.budget && required > pool.budget - pool.used) {
+            throw std::runtime_error("Texture budget exceeded for '" + filename + "': need " +
+                std::to_string(required) + " bytes, available " + std::to_string(pool.budget - pool.used) +
+                ". Unload textures or raise the budget before retrying.");
+        }
 
         GLint previous = 0;
         glGetIntegerv(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &previous);
-        glGenTextures(1, &state->id);
-        if (!state->id) throw std::runtime_error("Could not allocate texture '" + *filenames.begin() + "'");
-        glBindTexture(target, state->id);
+        GLuint pending = 0;
+        glGenTextures(1, &pending);
+        if (!pending) throw std::runtime_error("Could not allocate texture '" + filename + "'");
+        glBindTexture(target, pending);
         for (std::size_t i = 0; i < images.size(); ++i) {
             const auto& image = images[i];
             if (!cube) {
@@ -181,13 +248,23 @@ struct Texture::State {
         glGenerateMipmap(target);
         GLint generatedWidth = 0;
         glGetTexLevelParameteriv(cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : target,
-                                 state->levels - 1, GL_TEXTURE_WIDTH, &generatedWidth);
+                                 mipCount - 1, GL_TEXTURE_WIDTH, &generatedWidth);
         glBindTexture(target, static_cast<GLuint>(previous));
-        if (generatedWidth != 1)
-            throw std::runtime_error("Could not upload texture or generate mipmaps for '" + *filenames.begin() + "'");
-        state->paths = std::move(paths);
-        cache()[state->paths] = state;
-        return Texture(std::move(state));
+        if (generatedWidth != 1) {
+            glDeleteTextures(1, &pending);
+            throw std::runtime_error("Could not upload texture or generate mipmaps for '" + filename + "'");
+        }
+
+        // Publish only a complete image. A failed retry retains the prior signature and metadata.
+        id = pending;
+        width = images.front().width;
+        height = images.front().height;
+        levels = mipCount;
+        transparent = hasAlpha;
+        bytes = required;
+        pool.used += bytes;
+        ++pool.count;
+        windowPresentation::setTextureCleanup(shutdown);
     }
 };
 
@@ -202,10 +279,72 @@ int Texture::width() const noexcept { return state_ ? state_->width : 0; }
 int Texture::height() const noexcept { return state_ ? state_->height : 0; }
 int Texture::mipLevels() const noexcept { return state_ ? state_->levels : 0; }
 bool Texture::isCubemap() const noexcept { return state_ && state_->target == GL_TEXTURE_CUBE_MAP; }
-bool Texture::hasTransparency() const noexcept { return state_ && state_->transparent; }
+std::uint64_t Texture::revision() const noexcept { return state_ ? state_->revision : 0; }
+
+bool Texture::hasTransparency(bool refresh) const
+{
+    if (refresh && state_ && !state_->id) state_->ensureResident();
+    return state_ && state_->transparent;
+}
 
 void Texture::bind(unsigned int unit, const TextureSampling& sampling) const
 {
+    state_->ensureResident();
     glBindTexture(state_->target, state_->id);
     glBindSampler(unit, state_->sampler(sampling));
+}
+
+void GPUResourceManager::setBudget(std::uint64_t bytes)
+{
+    if (!glad_glGenTextures || !glGetString(GL_VERSION))
+        throw std::logic_error("Create a Window before setting the texture budget");
+    if (bytes && bytes < pool.used)
+        throw std::invalid_argument("Budget below resident texture usage. Unload images or call trimTo first.");
+    pool.budget = bytes;
+    windowPresentation::setTextureCleanup(Texture::State::shutdown);
+}
+
+std::uint64_t GPUResourceManager::budget() noexcept { return pool.budget; }
+std::uint64_t GPUResourceManager::usage() noexcept { return pool.used; }
+std::uint64_t GPUResourceManager::residentCount() noexcept { return pool.count; }
+
+std::uint64_t GPUResourceManager::sizeBytes(const Texture& texture) noexcept
+{
+    return texture.state_ ? texture.state_->bytes : 0;
+}
+
+bool GPUResourceManager::isResident(const Texture& texture) noexcept
+{
+    return texture.state_ && texture.state_->id;
+}
+
+void GPUResourceManager::load(const Texture& texture)
+{
+    if (!texture.state_) throw std::invalid_argument("Cannot load an empty texture slot");
+    texture.state_->ensureResident();
+}
+
+bool GPUResourceManager::unload(const Texture& texture) noexcept
+{
+    return texture.state_ && texture.state_->release();
+}
+
+std::uint64_t GPUResourceManager::trimTo(std::uint64_t bytes)
+{
+    const auto initial = pool.used;
+    if (initial <= bytes) return 0;
+
+    std::vector<std::shared_ptr<Texture::State>> images;
+    for (const auto& entry : Texture::State::cache()) {
+        if (auto image = entry.second.lock(); image && image->id)
+            images.push_back(std::move(image));
+    }
+    std::sort(images.begin(), images.end(), [](const auto& a, const auto& b) {
+        return a->lastUse < b->lastUse;
+    });
+    for (const auto& image : images) {
+        if (pool.used <= bytes) break;
+        image->release();
+    }
+    return initial - pool.used;
 }

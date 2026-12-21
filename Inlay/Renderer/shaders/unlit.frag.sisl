@@ -6,6 +6,7 @@ fragment unlit {
     uniform sampler surfaceSampler;
     uniform bool hasTexture2D;
     uniform bool hasCubemap;
+    uniform bool linearOutput;
     uniform float opacity;
     uniform float alphaCutoff;
 
@@ -32,5 +33,12 @@ fragment unlit {
     out vec4 fragmentColor;
 
     let texel = sampleSurface(surfaceUV, cubeDirection);
-    fragmentColor = vec4(baseColor * texel.rgb, surfaceAlpha(texel.a));
+    let rgb = texel.rgb;
+    if (linearOutput) {
+        let high = pow((rgb + 0.055) / 1.055, vec3(2.4));
+        let low = rgb / 12.92;
+        rgb = vec3(rgb.x > 0.04045 ? high.x : low.x, rgb.y > 0.04045 ? high.y : low.y,
+                   rgb.z > 0.04045 ? high.z : low.z);
+    }
+    fragmentColor = vec4(baseColor * rgb, surfaceAlpha(texel.a));
 }

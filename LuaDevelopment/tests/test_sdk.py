@@ -39,7 +39,7 @@ class InlaySDK(unittest.TestCase):
         expected = re.findall(r"^function (\w+\.\w+)\(", definitions, re.MULTILINE)
         self.assertEqual(len(set(expected)), len(expected))
         tables = sorted({name.split(".")[0] for name in expected})
-        self.assertEqual(tables, ["Core", "Engine", "EventBus", "GameObject", "Input", "Math", "Physics", "Renderer", "Shader", "Window"])
+        self.assertEqual(tables, ["Core", "Engine", "EventBus", "GPUResourceManager", "GameObject", "Input", "Math", "Physics", "Renderer", "Shader", "Window"])
         script = """
             for _, name in ipairs(%s) do
                 for method, fn in pairs(_G[name]) do
@@ -262,6 +262,381 @@ class InlaySDK(unittest.TestCase):
         self.run_command(sys.executable, ROOT / "packager.py", self.project)
         packaged = self.root / "Builds" / self.project.name / "Test Scene.exe"
         self.assertIn("scene bindings passed", self.run_command(packaged))
+
+    def test_occlusion_culling(self):
+        (self.project / "assets/tile.ppm").write_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
+        (self.project / "Main.lua").write_text("""
+            local gpu, scene, frame = GPUResourceManager, {}, 0
+            local hidden, wall, panel
+            local function unloaded(id)
+                return not gpu.isResident(id,"geometry") and not gpu.isResident(id)
+            end
+            function scene.Start()
+                assert(not Core.occlusionCulling())
+                assert(not pcall(Core.setOcclusionCulling,1))
+                Core.setOcclusionCulling(true)
+                assert(Core.occlusionCulling())
+                -- Reverse registration order. Sorting must not reload the surface for alpha inspection.
+                hidden = GameObject.create("cube",{position={0,0,-5},texture="tile.ppm"})
+                wall = GameObject.create("cube",{position={0,0,-2},castShadows=false})
+                panel = Renderer.create("rectangle",{position={0,0,-6},texture="tile.ppm"})
+                Renderer.setShadowBounds({minimum={-8,-8,-8},maximum={8,8,8},resolution=64})
+                gpu.trimGeometryTo(0)
+                gpu.trimTo(0)
+                gpu.setBudget(1)
+                gpu.setGeometryBudget(gpu.sizeBytes(wall,"geometry"))
+            end
+            function scene.Update()
+                frame = frame + 1
+                Renderer.camera({fov=60,near=0.1,far=20})
+                if frame == 2 then
+                    assert(unloaded(hidden) and gpu.isResident(wall,"geometry"))
+                    gpu.setBudget(0)
+                    gpu.setGeometryBudget(0)
+                    Renderer.addLight({type="directional",rotation={0,45,0}})
+                elseif frame == 3 then
+                    assert(gpu.isResident(hidden,"geometry") and not gpu.isResident(hidden))
+                    gpu.unload(hidden,"geometry")
+                    pcall(Core.setMSAA,4)
+                elseif frame == 4 then
+                    assert(unloaded(hidden)) -- Cached shadow layer needs no second upload.
+                    GameObject.updateMaterial(hidden,{alphaCutoff=0.5})
+                elseif frame == 5 then
+                    assert(gpu.isResident(hidden,"geometry") and gpu.isResident(hidden))
+                    GameObject.updateMaterial(hidden,{castShadows=false,alphaCutoff=0})
+                    gpu.unload(hidden,"geometry")
+                    gpu.trimTo(0)
+                elseif frame == 6 then
+                    assert(unloaded(hidden))
+                    GameObject.setTransform(wall,{position={2,0,-2}})
+                elseif frame == 7 then
+                    assert(gpu.isResident(hidden,"geometry") and gpu.isResident(hidden))
+                    GameObject.setVisible(hidden,false)
+                    GameObject.setVisible(wall,false)
+                    gpu.trimTo(0)
+                    Renderer.draw(wall,{position={0,0,-2}})
+                    Renderer.draw(panel)
+                    assert(unloaded(panel))
+                    Core.resetGraphicsSettings()
+                    assert(not Core.occlusionCulling())
+                elseif frame == 8 then
+                    Renderer.draw(wall)
+                    Renderer.draw(panel)
+                    assert(gpu.isResident(panel,"geometry") and gpu.isResident(panel))
+                    print("Hi-Z passed")
+                    Window.close()
+                end
+            end
+            return {window={width=161,height=159},scripts={scene}}
+        """)
+        self.assertIn("Hi-Z passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("Hi-Z passed", self.run_command(game))
+
+    def test_frustum_culling(self):
+        (self.project / "assets/tile.ppm").write_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
+        (self.project / "Main.lua").write_text("""
+            local gpu, scene, frame = GPUResourceManager, {}, 0
+            local wall, caster, far, panel, receiver
+            local function unloaded(id)
+                return not gpu.isResident(id,"geometry") and not gpu.isResident(id)
+            end
+            function scene.Start()
+                panel = Renderer.create("rectangle",{position={0,0,3},texture="tile.ppm"})
+                wall = GameObject.create("cube",{position={5,0,-3},texture="tile.ppm",castShadows=false})
+                far = GameObject.create("cube",{position={100,0,-3},texture="tile.ppm",alphaCutoff=0.5})
+                caster = GameObject.create("cube",{position={3,0,-3},texture="tile.ppm"})
+                receiver = GameObject.create("cube",{position={0,0,-4},castShadows=false})
+                Renderer.setShadowBounds({minimum={-6,-6,-6},maximum={6,6,6},resolution=64})
+                gpu.trimGeometryTo(0)
+                gpu.trimTo(0)
+            end
+            function scene.Update()
+                frame = frame + 1
+                Renderer.camera({fov=45,near=0.1,far=20})
+                if frame == 1 then
+                    Renderer.draw(panel)
+                    assert(unloaded(panel))
+                elseif frame == 2 then
+                    assert(unloaded(wall) and unloaded(far) and unloaded(caster))
+                    assert(gpu.isResident(receiver,"geometry"))
+                    Renderer.addLight({type="directional",rotation={0,45,0}})
+                elseif frame == 3 then
+                    assert(gpu.isResident(caster,"geometry") and not gpu.isResident(caster))
+                    assert(unloaded(far) and unloaded(wall))
+                    gpu.unload(caster,"geometry")
+                elseif frame == 4 then
+                    assert(unloaded(caster)) -- The cached depth still matches.
+                    GameObject.updateMaterial(caster,{alphaCutoff=0.5})
+                elseif frame == 5 then
+                    assert(gpu.isResident(caster,"geometry") and gpu.isResident(caster))
+                    assert(not gpu.isResident(far,"geometry"))
+                    Renderer.camera({position={5,0,0},fov=45})
+                elseif frame == 6 then
+                    assert(gpu.isResident(wall,"geometry"))
+                    Renderer.camera({halfExtent=1,near=0.1,far=10})
+                    Renderer.draw(panel,{position={2,0,-2}})
+                    assert(not gpu.isResident(panel,"geometry"))
+                    Renderer.draw(panel,{position={1.25,0,-2}})
+                    assert(gpu.unload(panel,"geometry"))
+                    Renderer.setFrustumCulling(panel,false)
+                    Renderer.draw(panel,{position={20,0,-2}})
+                    assert(gpu.isResident(panel,"geometry"))
+                    print("culling passed")
+                    Window.close()
+                end
+            end
+            return {window={width=160,height=160},scripts={scene}}
+        """)
+        self.assertIn("culling passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("culling passed", self.run_command(game))
+
+    def test_geometry_residency(self):
+        (self.project / "Main.lua").write_text("""
+            local gpu, scene, frame = GPUResourceManager, {}, 0
+            local mesh, box, sun, bytes, total
+            function scene.Start()
+                assert(gpu.geometryCount()==0 and gpu.geometryBudget()==0)
+                mesh = Renderer.create("mesh", {
+                    points={{0,0,0},{1,0,0},{0,1,0}}, indices={1,2,3}
+                })
+                box = GameObject.create("cube")
+                GameObject.setVisible(box,false)
+                bytes = gpu.sizeBytes(mesh,"geometry")
+                total = bytes + gpu.sizeBytes(box,"geometry")
+                assert(bytes==108 and gpu.geometryUsage()==total and gpu.geometryCount()==2)
+                assert(gpu.usage()==0 and not gpu.unload(mesh))
+                gpu.load(mesh,"geometry")
+                assert(gpu.trimGeometryTo(bytes)==total-bytes)
+                assert(not gpu.isResident(box,"geometry"))
+                assert(gpu.unload(mesh,"geometry") and not gpu.unload(mesh,"geometry"))
+                assert(gpu.sizeBytes(mesh,"geometry")==bytes)
+                gpu.setGeometryBudget(bytes-1)
+                assert(not pcall(gpu.load,mesh,"geometry"))
+                assert(not pcall(Renderer.create,"triangle"))
+                assert(gpu.geometryUsage()==0 and gpu.geometryCount()==0)
+                sun = Renderer.addLight({type="directional",rotation={-45,0,0}})
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 1 then
+                    assert(not pcall(Renderer.draw,mesh))
+                    gpu.setGeometryBudget(total)
+                    Renderer.draw(mesh)
+                    assert(gpu.isResident(mesh,"geometry"))
+                    assert(not pcall(gpu.setGeometryBudget,bytes-1))
+                    assert(gpu.geometryBudget()==total)
+                    local bounds = {minimum={-3,-3,-3},maximum={3,3,3},resolution=64}
+                    Renderer.prepareDirectionalShadow(sun,bounds,{box})
+                    assert(gpu.isResident(box,"geometry"))
+                    assert(gpu.trimGeometryTo(0)==total)
+                    assert(Renderer.RegisterRenderable(mesh))
+                elseif frame == 2 then
+                    assert(gpu.isResident(mesh,"geometry") and not gpu.isResident(box,"geometry"))
+                    assert(gpu.unload(mesh,"geometry"))
+                    GameObject.setVisible(box,true)
+                else
+                    assert(gpu.geometryUsage()==total)
+                    assert(Renderer.RemoveRenderable(mesh))
+                    Renderer.destroy(mesh)
+                    GameObject.destroy(box)
+                    assert(gpu.geometryUsage()==0 and gpu.geometryCount()==0)
+                    print("geometry passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("geometry passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("geometry passed", self.run_command(game))
+
+    def test_texture_residency(self):
+        assets = self.project / "assets"
+        (assets / "wide.ppm").write_bytes(b"P6\n3 2\n255\n" + bytes([80, 60, 20]) * 6)
+        (assets / "face.ppm").write_bytes(b"P6\n2 2\n255\n" + bytes([20, 60, 80]) * 4)
+        (self.project / "Main.lua").write_text("""
+            local gpu = GPUResourceManager
+            local scene, frame = {}, 0
+            local a, b, obj
+            function scene.Start()
+                assert(gpu.budget() == 0 and gpu.usage() == 0)
+                assert(not pcall(gpu.setBudget,-1))
+                gpu.setBudget(48)
+                a = Renderer.create("rectangle",{texture="wide.ppm"})
+                b = Renderer.create("cube",{texture="./wide.ppm", normalMap="face.ppm"})
+                assert(gpu.sizeBytes(a)==28 and gpu.sizeBytes(b,"normalMap")==20)
+                assert(gpu.residentCount()==2 and gpu.usage()==48)
+                assert(not pcall(gpu.setBudget,47) and gpu.budget()==48)
+                assert(gpu.unload(a) and not gpu.unload(b))
+                assert(not gpu.isResident(b) and gpu.sizeBytes(a)==28)
+                assert(Renderer.textureSize(b)==3 and gpu.usage()==20)
+                gpu.setBudget(20)
+                assert(not pcall(gpu.load,b) and gpu.usage()==20)
+                gpu.setBudget(48)
+                gpu.load(a)
+                assert(gpu.isResident(b) and gpu.trimTo(28)==20)
+                assert(not gpu.isResident(b,"normalMap") and gpu.isResident(a))
+                assert(gpu.trimTo(0)==28 and gpu.usage()==0)
+                gpu.setBudget(27)
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 1 then
+                    assert(not pcall(Renderer.draw,a) and gpu.usage()==0)
+                    gpu.setBudget(48)
+                    Renderer.draw(a)
+                    assert(gpu.usage()==28 and gpu.isResident(b))
+                    Renderer.draw(b)
+                    assert(gpu.usage()==48)
+                    Renderer.destroy(a)
+                    Renderer.destroy(b)
+                    assert(gpu.usage()==0)
+                    gpu.setBudget(120)
+                    local faces = {}
+                    for _,axis in ipairs({"positiveX","negativeX","positiveY","negativeY","positiveZ","negativeZ"}) do
+                        faces[axis]="face.ppm"
+                    end
+                    Renderer.setSkybox({cubemap=faces})
+                    obj=GameObject.create("cube",{cubemap=faces})
+                    assert(gpu.usage()==120 and gpu.residentCount()==1)
+                    assert(gpu.unload("skybox") and not gpu.isResident(obj,"cubemap"))
+                elseif frame == 2 then
+                    assert(gpu.isResident("skybox"))
+                    GameObject.setVisible(obj,false)
+                    Renderer.setSkybox(false)
+                    assert(gpu.usage()==120)
+                    gpu.unload(obj,"cubemap")
+                elseif frame == 3 then
+                    assert(gpu.usage()==0)
+                    GameObject.setVisible(obj,true)
+                else
+                    assert(gpu.usage()==120)
+                    GameObject.destroy(obj)
+                    assert(gpu.usage()==0)
+                    print("residency passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("residency passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("residency passed", self.run_command(game))
+
+    def test_hdr_and_bloom(self):
+        (self.project / "Main.lua").write_text("""
+            local scene, frame = {}, 0
+            function scene.Start()
+                assert(not Core.hdr().enabled and not Core.bloom().enabled)
+                Core.setHDR({enabled=true, exposure=1.25})
+                Core.setBloom({enabled=true, threshold=1.5, intensity=0.5, radius=2})
+                assert(not pcall(Core.setHDR, {enabled=false, exposure=0}))
+                assert(not pcall(Core.setBloom, {threshold=-1}))
+                assert(not pcall(Core.setBloom, {radius=5}))
+                assert(not pcall(Core.setBloom, {intensity=-1}))
+                assert(Core.hdr().enabled and Core.hdr().exposure == 1.25)
+                assert(Core.bloom().radius == 2 and Core.bloom().threshold == 1.5)
+                GameObject.create("cube", {emissiveColor={1,0.5,0.25}, emissiveStrength=5})
+                GameObject.create("triangle")
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 2 then
+                    Core.setBloom({intensity=0.25})
+                    assert(Core.bloom().enabled and Core.bloom().radius == 2)
+                    Core.setHDR({enabled=false})
+                elseif frame == 3 then
+                    Core.setBloom({enabled=false})
+                    Core.setHDR({enabled=true})
+                    assert(Core.hdr().exposure == 1.25)
+                elseif frame == 4 then
+                    Core.resetGraphicsSettings()
+                    assert(not Core.bloom().enabled and Core.hdr().exposure == 1)
+                elseif frame == 6 then
+                    print("HDR passed")
+                    Window.close()
+                end
+            end
+            return {window={width=131,height=129},scripts={scene}}
+        """)
+        self.assertIn("HDR passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("HDR passed", self.run_command(game))
+
+    def test_frame_output(self):
+        (self.project / "Main.lua").write_text("""
+            local scene, frame, samples = {}, 0, 0
+            function scene.Start()
+                assert(Core.msaa() == 0 and Core.gamma() == 1)
+                for _, level in ipairs({4, 2, 8}) do
+                    if pcall(Core.setMSAA, level) then
+                        samples = level
+                        break
+                    end
+                end
+                Core.setGamma(1.25)
+                assert(not pcall(Core.setMSAA, 3))
+                assert(not pcall(Core.setMSAA, 2.5))
+                assert(not pcall(Core.setGamma, 0))
+                assert(Core.msaa() == samples and Core.gamma() == 1.25)
+                GameObject.create("triangle")
+            end
+            function scene.Update()
+                frame = frame + 1
+                if frame == 2 then Core.setMSAA(0) end
+                if frame == 3 then Core.setGamma(1) end
+                if frame == 4 then Core.setMSAA(samples) end
+                if frame == 5 then
+                    Core.resetGraphicsSettings()
+                    assert(Core.msaa() == 0 and Core.gamma() == 1)
+                end
+                if frame == 6 then
+                    print("output passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("output passed", self.run_command(LUA, self.project))
+
+    def test_global_skybox(self):
+        (self.project / "assets/face.ppm").write_bytes(b"P6\n1 1\n255\n\x40\x80\xff")
+        (self.project / "Main.lua").write_text("""
+            local scene, frame = {}, 0
+            function scene.Start()
+                local faces = {}
+                for _, axis in ipairs({"positiveX","negativeX","positiveY","negativeY","positiveZ","negativeZ"}) do
+                    faces[axis] = "face.ppm"
+                end
+                assert(not pcall(Renderer.setSkybox, {yaw=45}))
+                Renderer.setSkybox({cubemap=faces, tint={1,0.8,0.7}})
+                faces.negativeZ = "missing.png"
+                assert(not pcall(Renderer.setSkybox, {cubemap=faces}))
+                assert(not pcall(Renderer.setSkybox, {intensity=-1}))
+                Renderer.setSkybox({yaw=30, intensity=0.5})
+            end
+            function scene.Update()
+                frame = frame + 1
+                Renderer.camera({position={frame,0,0}, rotation={0,45,0}})
+                if frame == 2 then Renderer.setSkybox({enabled=false}) end
+                if frame == 3 then Renderer.setSkybox({enabled=true}) end
+                if frame == 4 then
+                    Renderer.setSkybox(false)
+                    assert(not pcall(Renderer.setSkybox, {enabled=true}))
+                    print("skybox passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("skybox passed", self.run_command(LUA, self.project))
 
     def test_shader_stages_pbr_and_dynamic_lights(self):
         assets = self.project / "assets"

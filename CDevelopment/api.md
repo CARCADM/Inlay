@@ -220,7 +220,7 @@ The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX 
 | `metallicMap`, `roughnessMap`, `occlusionMap` | Empty | Red channel of each linear image multiplies its matching scalar |
 | `emissiveMap` | Empty | sRGB image multiplied by emission color and strength |
 
-Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Environment reflections, indirect bounces and bloom are outside this model.
+Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Bloom runs on the completed scene. Environment reflections and indirect bounces are outside this model.
 
 Each new image field is a `TextureBinding` with independent `image` and `sampling`. For example, use `box.material.normalMap.image = Texture::load2D("textures/normal.png");` and `box.material.normalScale = 0.6f;`.
 
@@ -259,6 +259,161 @@ wall.uvRegion.scale = {0.5f, 0.5f};
 
 Add padding around sprites to reduce bleeding from adjacent tiles when filtering. To mirror just the picture, use `offset = {1, 0}` and `scale = {-1, 1}` on the UV region. This preserves face winding.
 
+#### Frustum culling
+
+Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
+
+Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.
+
+An explicit view-projection matrix passed to `draw` also controls its visibility test. For shaders that displace vertices beyond the original bounds, call `mesh.setFrustumCulling(false)` or `object.renderable().setFrustumCulling(false)`. Pass `true` to restore camera culling. `Core::setBackfaceCulling` controls triangle back faces separately.
+
+#### Hi-Z occlusion culling
+
+Enable hierarchical depth testing after creating the window, before `beginFrame()`. The setting defaults to off. It applies to each window at its next frame start. Each window keeps its own depth.
+
+```cpp
+Core::setOcclusionCulling(true);
+const bool enabled = Core::occlusionCulling();
+```
+
+Pass `false` to disable it. `Core::resetGraphicsSettings()` also turns it off. The getter reports the requested setting.
+
+- **Draw solid walls first** when drawing manually. Only depth already written this frame can hide later draws. With depth testing and writes enabled, the buffer sorts solid and cutout 3D meshes near to far. Blended meshes keep their far-to-near order and 2D meshes keep their slots.
+- **Hidden meshes stay registered.** The camera draw skips geometry and texture requests when depth covers the whole projected bounding box. Existing allocations stay resident until unloaded. A shadow redraw can still request geometry and a cutout mask. Other visible users of a shared texture can also load it.
+- **Visibility is conservative.** A gap, an uncovered MSAA sample, a near-plane intersection or a partly covered edge tile can keep the draw. Blended surfaces do not write depth. Disabling depth testing or using wireframe bypasses Hi-Z. Use `mesh.setFrustumCulling(false)` for shaders that extend the mesh bounds or write custom depth. This disables both camera tests for that mesh.
+
+Profile with your scene. Reading reduced depth back from the GPU can outweigh the saved draws in open scenes. The scene framebuffer and Hi-Z storage are separate from the texture and geometry budgets.
+
+#### GPU geometry residency
+
+After opening a window, use `GPUResourceManager` on the main thread. A mesh starts resident. Hide it or stop drawing it before unloading if you want it to stay out of GPU memory.
+
+```cpp
+using GPU = GPUResourceManager;
+GPU::setGeometryBudget(64ull * 1024 * 1024);
+GameObject wall(Renderer::cube());
+wall.setVisible(false);
+GPU::unload(wall.renderable());
+
+// Later, preload before showing it or let the next draw upload it.
+GPU::load(wall.renderable());
+wall.setVisible(true);
+```
+
+Pass a `Renderer` directly to `load`, `unload`, `isResident` or `sizeBytes`. Use `object.renderable()` for a GameObject. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.
+
+Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.
+
+| Operation | Behavior |
+| --- | --- |
+| `geometryUsage()` | Resident vertex and index bytes across windows, including the skybox cube when present. |
+| `geometryCount()` | Number of resident meshes. |
+| `setGeometryBudget(bytes)`, `geometryBudget()` | Set or read the independent geometry limit. Zero means unlimited and is the default. |
+| `trimGeometryTo(bytes)` | Explicitly release least recently used meshes until usage fits. Returns bytes freed. Zero releases all managed geometry. |
+
+A positive limit below current usage raises an error. An upload exceeding the limit also raises an error. Unload other geometry or increase the budget before retrying. Texture controls and accounting are independent.
+
+#### GPU texture residency
+
+Call `GPUResourceManager` on the main thread after creating a window. The budget applies across all windows. A texture shared by several materials has one allocation. Unloading any copy releases the GPU image and its samplers for all copies. Hiding an object alone keeps its textures resident.
+
+```cpp
+using GPU = GPUResourceManager;
+GPU::setBudget(256ull * 1024 * 1024); // 256 MiB
+auto brick = Texture::load2D("textures/brick.png");
+GameObject wall(Renderer::cube());
+wall.material().texture2D.image = brick;
+wall.setVisible(false);
+GPU::unload(brick);
+
+// Later, preload before showing it to avoid a synchronous load during drawing.
+GPU::load(brick);
+wall.setVisible(true);
+```
+
+Pass any `Texture` to `load`, `unload`, `isResident` and `sizeBytes`, including a material map or `Renderer::skybox().cubemap`. An unloaded handle still reports `valid()`. Use `GPU::isResident(brick)` to check for live GPU storage.
+
+| Operation | Behavior |
+| --- | --- |
+| `setBudget(bytes)`, `budget()` | Set or read the hard texture limit. Zero means unlimited and is the default. A positive limit below current usage is rejected. |
+| `usage()`, `residentCount()` | Estimated resident bytes and unique image count. One cubemap counts as one image. |
+| `sizeBytes`, `isResident` | Inspect the last successful upload size and current residency without loading. Empty slots return zero and false. |
+| `unload` | Release storage. Returns true if the image was resident. |
+| `load` | Make the image resident now. Empty slots raise an error. |
+| `trimTo(bytes)` | Explicitly unload least recently used images until usage fits. Returns bytes released. Zero unloads all managed textures. |
+
+The manager counts four bytes per RGBA8 texel across every mip and cube face. Driver overhead, framebuffers, shadow maps, buffers and shaders are outside this budget. A request that exceeds the budget raises an error. Choose images to unload, call `trimTo`, or raise the budget before retrying. Trimming can include visible images. Their next use requests them again.
+
+Each live handle retains its original resolved paths. Loading the same paths or drawing a surface that needs the image reloads it synchronously, including during shadow rendering. Keep the source files available. Failed uploads preserve the handle for retry. Dropping the last reference releases the image. Destroying the last window releases all remaining GPU images and resets the limit.
+
+#### HDR and bloom
+
+```cpp
+// After creating the window
+Core::setHDR({true, 1.2f});
+Core::setBloom({true, 1.0f, 0.2f, 1.0f});
+
+// Edit a copy and reapply it.
+auto bloom = Core::bloom();
+bloom.intensity = 0.35f;
+Core::setBloom(bloom);
+```
+
+The setters replace a complete `HDRSettings` or `BloomSettings` value. Read the current settings with `Core::hdr()` and `Core::bloom()`. Set `enabled = false` and reapply to disable an effect.
+
+Both effects default to off. Each window captures the shared settings at frame start. Resetting graphics settings restores the defaults. Invalid values raise an error and preserve the previous settings.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| HDR exposure | 1 | Positive linear multiplier. Doubling adds one stop. |
+| Bloom threshold | 1 | Nonnegative luminance cutoff before exposure. Only the excess contributes. |
+| Bloom intensity | 0.15 | Nonnegative multiplier for the blurred highlights. |
+| Bloom radius | 1 | Sample spacing in half-resolution pixels, greater than 0 and at most 4. |
+
+Either effect enables scene-linear rendering in RGBA16F. Bloom on its own uses exposure 1. The engine resolves MSAA, adds bloom, applies exposure and Reinhard tone mapping, encodes to sRGB, then applies the optional gamma adjustment. The final image targets an SDR display. For a visible glow, try a white emissive material with strength 5 against a dark background.
+
+Clear colors and custom shader RGB outputs are linear in this mode. Built-in shaders decode sRGB base images and skyboxes. Custom shaders can declare `uniform bool linearOutput;` and return linear values when true, including values above 1. Leave display encoding to the final pass in that case.
+
+#### MSAA and output gamma
+
+```cpp
+// After creating a window, before beginFrame.
+Core::setMSAA(4);
+Core::setGamma(1.1f);
+// Use Core::setMSAA(0) and Core::setGamma(1.0f) to restore neutral output.
+```
+
+Settings apply across windows at the start of each frame. Changes during a frame take effect on the next one. Read the requested values with `Core::msaa()` and `Core::gamma()`. These controls are separate from the raster settings snapshot. `Core::resetGraphicsSettings()` resets both groups.
+
+MSAA accepts 0 (default, off), 2, 4 or 8 samples per pixel. Unsupported counts raise an error and preserve the current setting. Higher sample counts increase GPU memory use and bandwidth. MSAA smooths geometry edges before the display pass.
+
+Gamma is a positive, finite adjustment to the completed image. The default 1 preserves existing colors. Values above 1 brighten midtones and values below 1 darken them. The display pass computes `pow(max(rgb, 0), 1 / gamma)` and preserves alpha. Built-in PBR shading already applies sRGB encoding, so start near 1.
+
+#### Skybox
+
+Create the sky after opening a window. Use `Window::beginFrame` and `Window::present` as usual.
+
+```cpp
+Skybox sky;
+sky.cubemap = Texture::loadCubemap({
+    "sky/px.png", "sky/nx.png", "sky/py.png", "sky/ny.png", "sky/pz.png", "sky/nz.png"
+});
+sky.intensity = 0.85f;
+Renderer::setSkybox(sky);
+
+// Later, edit a copy and apply it.
+auto settings = Renderer::skybox();
+settings.yaw = 45.0f;
+settings.tint = {0.9f, 0.95f, 1.0f};
+Renderer::setSkybox(settings);
+```
+
+Set `settings.enabled = false` and reapply to hide the sky. Use `Renderer::clearSkybox()` to release it. Settings copies share the GPU texture, so destroy them before the last window. The active Viewer controls the sky even when a mesh uses an explicit view-projection matrix.
+
+Inlay shares one unlit skybox across windows. Load six equally sized square images under `assets/` in the existing cubemap orientation. Set a perspective camera before the first draw. The sky follows camera rotation and field of view, ignores translation, and leaves depth, lighting and shadows alone. Orthographic views and windows without an active viewer use the clear color.
+
+The sky draws once per cleared frame, before the first immediate or buffered mesh, including frames with no meshes. Changes after the first draw take effect on the next frame. Tint defaults to white, intensity to 1, yaw to 0 degrees about world Y, and enabled to true. Tint and intensity are nonnegative multipliers. Closing the last window releases the global skybox.
+
 #### Cubemaps
 
 Provide six equally sized square images in +X, −X, +Y, −Y, +Z, −Z order. The example names stand for your own files.
@@ -273,7 +428,7 @@ The built-ins use local vertex position as the cubemap direction. Both image slo
 
 ### Culling and depth
 
-`Core` settings apply immediately to subsequent draws in every window. Create a window first. The engine starts with culling **off**. The first scene explicitly turns it **on**.
+Raster settings on `Core` apply immediately to subsequent draws in every window. Create a window first. The engine starts with culling **off**. The first scene explicitly turns it **on**.
 
 ```cpp
 Core::setBackfaceCulling(true);

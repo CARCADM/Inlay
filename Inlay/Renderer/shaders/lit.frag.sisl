@@ -6,6 +6,7 @@ fragment lit {
     uniform sampler surfaceSampler;
     uniform bool hasTexture2D;
     uniform bool hasCubemap;
+    uniform bool linearOutput;
     uniform float opacity;
     uniform float alphaCutoff;
 
@@ -275,5 +276,5 @@ fragment lit {
             color += sceneLight(i, surface, worldPosition, n, v, dx, dy);
         }
     }
-    fragmentColor = vec4(displayRGB(color), surfaceAlpha(texel.a));
+    fragmentColor = vec4(linearOutput ? clamp(color, 0, 65504) : displayRGB(color), surfaceAlpha(texel.a));
 }

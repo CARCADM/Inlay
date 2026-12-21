@@ -30,10 +30,21 @@ Renderer sphere()
 }
 }
 
+void loadPlaygroundSky()
+{
+    Skybox sky;
+    sky.cubemap = Texture::loadCubemap({
+        "sky/px.png", "sky/nx.png", "sky/py.png", "sky/ny.png", "sky/pz.png", "sky/nz.png"
+    });
+    sky.intensity = 0.85f;
+    Renderer::setSkybox(sky);
+}
+
 void runLightingScene()
 {
     Window window("Inlay | Roughness increases right | Metal at top | Space toggles 24 lamps",
                   1080, 720, WindowFlags::Resizable);
+    loadPlaygroundSky();
     Viewer camera;
     camera.transform.position = {0, 0, 9};
     SceneLighting scene;
@@ -47,7 +58,7 @@ void runLightingScene()
 
     GameObject wall(Renderer::cube());
     wall.renderable().transform.position = {0, 0, -1};
-    wall.renderable().transform.scale = {13, 9, 0.1f};
+    wall.renderable().transform.scale = {8.4f, 4.45f, 0.1f};
     wall.material().baseColor = {0.034f, 0.051f, 0.085f};
     wall.material().roughness = 0.95f;
     wall.material().castShadows = false;

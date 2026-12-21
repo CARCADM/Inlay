@@ -3,6 +3,7 @@
 #include "bindingValues.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <glm/gtc/matrix_transform.hpp>
 #include <limits>
 #include <optional>
@@ -336,6 +337,7 @@ Renderer makeMesh(lua_State* lua, Bindings& scene)
     if (defaults) lua_newtable(lua);
     const Options options(lua, defaults ? -1 : 2);
     auto mesh = geometry(text(lua, 1), options);
+    mesh.setFrustumCulling(options.flag("frustumCulling", true));
     mesh.transform = options.transform();
     mesh.uvRegion.scale = {options.scalar("repeatU", 1), options.scalar("repeatV", 1)};
     setSurface(mesh, scene, options);
@@ -415,6 +417,12 @@ int objectBodyId(lua_State* lua, Bindings& scene)
     if (object.hasPhysics()) lua_pushinteger(lua, static_cast<lua_Integer>(object.bodyId()));
     else lua_pushnil(lua);
     return 1;
+}
+
+int setFrustumCulling(lua_State* lua, Bindings& scene)
+{
+    meshAt(lua, scene).setFrustumCulling(boolean(lua, 2));
+    return 0;
 }
 
 int objectVisible(lua_State* lua, Bindings& scene)
@@ -621,11 +629,121 @@ int uvRegion(lua_State* lua, Bindings& scene)
     return 0;
 }
 
-int textureSize(lua_State* lua, Bindings& scene)
+Texture resourceTexture(lua_State* lua, Bindings& scene)
 {
+    if (lua_type(lua, 1) == LUA_TSTRING && text(lua, 1) == "skybox")
+        return Renderer::skybox().cubemap;
     auto& surface = meshAt(lua, scene).material;
     const auto slot = lua_isnoneornil(lua, 2) ? "texture" : text(lua, 2);
-    const auto& image = materialSlot(surface, slot).image;
+    return materialSlot(surface, slot).image;
+}
+
+std::uint64_t byteCount(lua_State* lua)
+{
+    const auto value = integer(lua, 1);
+    if (value < 0) throw std::invalid_argument("Resource byte count must be nonnegative");
+    return static_cast<std::uint64_t>(value);
+}
+
+int setTextureBudget(lua_State* lua, Bindings&)
+{
+    GPUResourceManager::setBudget(byteCount(lua));
+    return 0;
+}
+
+int trimTextures(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::trimTo(byteCount(lua)));
+    return 1;
+}
+
+int textureBudget(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::budget());
+    return 1;
+}
+
+int textureUsage(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::usage());
+    return 1;
+}
+
+int residentCount(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::residentCount());
+    return 1;
+}
+
+int setGeometryBudget(lua_State* lua, Bindings&)
+{
+    GPUResourceManager::setGeometryBudget(byteCount(lua));
+    return 0;
+}
+
+int geometryBudget(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::geometryBudget());
+    return 1;
+}
+
+int geometryUsage(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::geometryUsage());
+    return 1;
+}
+
+int geometryCount(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::geometryCount());
+    return 1;
+}
+
+int trimGeometry(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, GPUResourceManager::trimGeometryTo(byteCount(lua)));
+    return 1;
+}
+
+bool geometrySlot(lua_State* lua)
+{
+    return lua_type(lua, 2) == LUA_TSTRING && text(lua, 2) == "geometry";
+}
+
+int resourceBytes(lua_State* lua, Bindings& scene)
+{
+    const auto result = geometrySlot(lua) ? GPUResourceManager::sizeBytes(meshAt(lua, scene))
+                                          : GPUResourceManager::sizeBytes(resourceTexture(lua, scene));
+    lua_pushinteger(lua, result);
+    return 1;
+}
+
+int resourceResident(lua_State* lua, Bindings& scene)
+{
+    const auto result = geometrySlot(lua) ? GPUResourceManager::isResident(meshAt(lua, scene))
+                                          : GPUResourceManager::isResident(resourceTexture(lua, scene));
+    lua_pushboolean(lua, result);
+    return 1;
+}
+
+int loadResource(lua_State* lua, Bindings& scene)
+{
+    if (geometrySlot(lua)) GPUResourceManager::load(meshAt(lua, scene));
+    else GPUResourceManager::load(resourceTexture(lua, scene));
+    return 0;
+}
+
+int unloadResource(lua_State* lua, Bindings& scene)
+{
+    const auto result = geometrySlot(lua) ? GPUResourceManager::unload(meshAt(lua, scene))
+                                          : GPUResourceManager::unload(resourceTexture(lua, scene));
+    lua_pushboolean(lua, result);
+    return 1;
+}
+
+int textureSize(lua_State* lua, Bindings& scene)
+{
+    const auto image = resourceTexture(lua, scene);
     if (!image.valid()) {
         lua_pushnil(lua);
         return 1;
@@ -719,6 +837,109 @@ int addLight(lua_State* lua, Bindings& scene)
     lua_pushinteger(lua, scene.lights.addLight(light));
     scene.useSceneLights = true;
     scene.lights.activate();
+    return 1;
+}
+
+int setSkybox(lua_State* lua, Bindings&)
+{
+    if (lua_isboolean(lua, 1) && !lua_toboolean(lua, 1)) {
+        Renderer::clearSkybox();
+        return 0;
+    }
+    const Options options(lua, 1);
+    auto sky = Renderer::skybox();
+    sky.cubemap = options.get("cubemap", sky.cubemap, cubemap);
+    if (options.has("tint")) sky.tint = options.vec("tint").toGlm();
+    sky.intensity = options.scalar("intensity", sky.intensity);
+    sky.yaw = options.scalar("yaw", sky.yaw);
+    sky.enabled = options.flag("enabled", sky.enabled);
+    Renderer::setSkybox(sky);
+    return 0;
+}
+
+int setMSAA(lua_State* lua, Bindings&)
+{
+    const auto samples = integer(lua, 1);
+    if (samples < 0 || samples > 8) throw std::invalid_argument("MSAA samples must be 0, 2, 4 or 8");
+    Core::setMSAA(static_cast<int>(samples));
+    return 0;
+}
+
+int msaa(lua_State* lua, Bindings&)
+{
+    lua_pushinteger(lua, Core::msaa());
+    return 1;
+}
+
+int setHDR(lua_State* lua, Bindings&)
+{
+    const Options options(lua, 1);
+    auto settings = Core::hdr();
+    settings.enabled = options.flag("enabled", settings.enabled);
+    settings.exposure = options.scalar("exposure", settings.exposure);
+    Core::setHDR(settings);
+    return 0;
+}
+
+int getHDR(lua_State* lua, Bindings&)
+{
+    const auto settings = Core::hdr();
+    lua_createtable(lua, 0, 2);
+    lua_pushboolean(lua, settings.enabled);
+    lua_setfield(lua, -2, "enabled");
+    lua_pushnumber(lua, settings.exposure);
+    lua_setfield(lua, -2, "exposure");
+    return 1;
+}
+
+int setBloom(lua_State* lua, Bindings&)
+{
+    const Options options(lua, 1);
+    auto settings = Core::bloom();
+    settings.enabled = options.flag("enabled", settings.enabled);
+    settings.threshold = options.scalar("threshold", settings.threshold);
+    settings.intensity = options.scalar("intensity", settings.intensity);
+    settings.radius = options.scalar("radius", settings.radius);
+    Core::setBloom(settings);
+    return 0;
+}
+
+int getBloom(lua_State* lua, Bindings&)
+{
+    const auto settings = Core::bloom();
+    lua_createtable(lua, 0, 4);
+    lua_pushboolean(lua, settings.enabled);
+    lua_setfield(lua, -2, "enabled");
+    lua_pushnumber(lua, settings.threshold);
+    lua_setfield(lua, -2, "threshold");
+    lua_pushnumber(lua, settings.intensity);
+    lua_setfield(lua, -2, "intensity");
+    lua_pushnumber(lua, settings.radius);
+    lua_setfield(lua, -2, "radius");
+    return 1;
+}
+
+int setOcclusionCulling(lua_State* lua, Bindings&)
+{
+    Core::setOcclusionCulling(boolean(lua, 1));
+    return 0;
+}
+
+int getOcclusionCulling(lua_State* lua, Bindings&)
+{
+    lua_pushboolean(lua, Core::occlusionCulling());
+    return 1;
+}
+
+int setGamma(lua_State* lua, Bindings&)
+{
+    Core::setGamma(number(lua, 1));
+    return 0;
+}
+
+int getGamma(lua_State* lua, Bindings&)
+{
+    lua_pushnumber(lua, Core::gamma());
     return 1;
 }
 
@@ -889,6 +1110,16 @@ void Bindings::install(lua_State* lua)
     static_assert(LUA_EXTRASPACE >= sizeof(Bindings*));
     *static_cast<Bindings**>(lua_getextraspace(lua)) = this;
     installEngine(lua);
+    const luaL_Reg resources[] = {
+        {"setBudget", invoke<setTextureBudget>}, {"budget", invoke<textureBudget>},
+        {"usage", invoke<textureUsage>}, {"residentCount", invoke<residentCount>},
+        {"isResident", invoke<resourceResident>}, {"sizeBytes", invoke<resourceBytes>},
+        {"load", invoke<loadResource>}, {"unload", invoke<unloadResource>},
+        {"trimTo", invoke<trimTextures>},
+        {"setGeometryBudget", invoke<setGeometryBudget>}, {"geometryBudget", invoke<geometryBudget>},
+        {"geometryUsage", invoke<geometryUsage>}, {"geometryCount", invoke<geometryCount>},
+        {"trimGeometryTo", invoke<trimGeometry>}, {nullptr, nullptr}
+    };
     const luaL_Reg shader[] = {
         {"setCacheEnabled", invoke<setShaderCache>}, {"cacheEnabled", invoke<shaderCacheEnabled>},
         {"loadedFromCache", invoke<shaderCacheHit>},
@@ -901,6 +1132,7 @@ void Bindings::install(lua_State* lua)
         {"PurgeDrawBuffer", invoke<purgeDrawBuffer>}, {"setTransform", invoke<setTransform>},
         {"material", invoke<material>}, {"camera", invoke<::camera>}, {"addLight", invoke<addLight>},
         {"removeLight", invoke<removeLight>}, {"ambient", invoke<ambient>},
+        {"setSkybox", invoke<setSkybox>}, {"setFrustumCulling", invoke<setFrustumCulling>},
         {"background", invoke<::background>}, {"culling", invoke<culling>}, {"rotate", invoke<rotate>},
         {"updateLight", invoke<updateLight>}, {"uvRegion", invoke<uvRegion>},
         {"textureSize", invoke<textureSize>}, {"setColor", invoke<setColor>},
@@ -933,9 +1165,16 @@ void Bindings::install(lua_State* lua)
         {"testCollision", invoke<testCollision>}, {nullptr, nullptr}
     };
     const luaL_Reg graphics[] = {
+        {"setMSAA", invoke<setMSAA>}, {"msaa", invoke<msaa>},
+        {"setHDR", invoke<setHDR>}, {"hdr", invoke<getHDR>},
+        {"setBloom", invoke<setBloom>}, {"bloom", invoke<getBloom>},
+        {"setOcclusionCulling", invoke<setOcclusionCulling>},
+        {"occlusionCulling", invoke<getOcclusionCulling>},
+        {"setGamma", invoke<setGamma>}, {"gamma", invoke<getGamma>},
         {"graphicsSettings", invoke<settings>}, {"setGraphicsSettings", invoke<setSettings>},
         {"resetGraphicsSettings", invoke<resetSettings>}, {nullptr, nullptr}
     };
+    installTable(lua, "GPUResourceManager", resources);
     installTable(lua, "Shader", shader);
     installTable(lua, "Renderer", renderer);
     installTable(lua, "Physics", physics);

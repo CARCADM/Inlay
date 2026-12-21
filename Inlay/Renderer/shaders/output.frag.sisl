@@ -1,0 +1,28 @@
+fragment outputPass {
+    in vec2 uv;
+    uniform texture2D surfaceTexture;
+    uniform texture2D bloomTexture;
+    uniform sampler imageSampler;
+    uniform float outputGamma;
+    uniform float exposure;
+    uniform float bloomIntensity;
+    out vec4 fragmentColor;
+
+    fn vec3 encode(vec3 c) {
+        let low = c * 12.92;
+        let high = 1.055 * pow(c, vec3(1 / 2.4)) - 0.055;
+        return vec3(c.x > 0.0031308 ? high.x : low.x, c.y > 0.0031308 ? high.y : low.y,
+                    c.z > 0.0031308 ? high.z : low.z);
+    }
+
+    let color = sample(surfaceTexture, imageSampler, uv);
+    let rgb = max(color.rgb, 0);
+    if (exposure > 0) {
+        if (bloomIntensity > 0) {
+            rgb += sample(bloomTexture, imageSampler, uv).rgb * bloomIntensity;
+        }
+        rgb = min(rgb * exposure, 10000000000.0);
+        rgb = encode(rgb / (1 + rgb));
+    }
+    fragmentColor = vec4(pow(rgb, vec3(1 / outputGamma)), color.a);
+}

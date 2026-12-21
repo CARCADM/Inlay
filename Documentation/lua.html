@@ -1,0 +1,945 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Set up the Lua launcher, write your first scene, and explore the scripting API.">
+    <meta name="theme-color" content="#401D63">
+    <title>Lua runtime · Inlay Documentation</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="reference.js" defer></script>
+</head>
+<body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="masthead">
+        <div class="bar">
+            <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>Inlay <span>Docs</span></a>
+            <nav aria-label="Main navigation"><a href="index.html">Overview</a><a href="lua.html" aria-current="page">Lua</a><a href="cpp.html">C++</a></nav>
+            <a class="source" href="https://github.com/CARCADM/Inlay">GitHub <span aria-hidden="true">↗</span></a>
+        </div>
+    </header>
+    <main id="main" class="doc-layout">
+    <aside class="sidebar">
+        <nav aria-label="Lua page contents">
+            <a class="back" href="index.html">← Overview</a>
+            <div class="toc">
+<ul>
+<li><a href="#getting-started">Getting started</a></li>
+<li><a href="#api-reference">API reference</a><ul>
+<li><a href="#lua-first-scene">Lua First scene</a></li>
+<li><a href="#gameobjects">GameObjects</a></li>
+<li><a href="#lua-windows-and-events">Lua windows and events</a></li>
+<li><a href="#lua-time-and-math">Lua time and math</a></li>
+<li><a href="#lua-files">Lua Files</a></li>
+<li><a href="#lua-renderer">Lua Renderer</a><ul>
+<li><a href="#draw-buffer">Draw buffer</a></li>
+<li><a href="#custom-geometry-and-textures">Custom geometry and textures</a></li>
+<li><a href="#frustum-culling">Frustum culling</a></li>
+<li><a href="#hi-z-occlusion-culling">Hi-Z occlusion culling</a></li>
+<li><a href="#gpu-geometry-residency">GPU geometry residency</a></li>
+<li><a href="#gpu-texture-residency">GPU texture residency</a></li>
+<li><a href="#hdr-and-bloom">HDR and bloom</a></li>
+<li><a href="#msaa-and-output-gamma">MSAA and output gamma</a></li>
+<li><a href="#skybox">Skybox</a></li>
+<li><a href="#physically-based-materials">Physically based materials</a></li>
+<li><a href="#shader-programs">Shader programs</a><ul>
+<li><a href="#sisl-and-disk-caching">SiSL and disk caching</a></li>
+<li><a href="#custom-glsl-programs">Custom GLSL programs</a></li>
+</ul>
+</li>
+<li><a href="#lights">Lights</a></li>
+<li><a href="#scene-shadows">Scene shadows</a></li>
+</ul>
+</li>
+<li><a href="#lua-input">Lua Input</a></li>
+<li><a href="#lua-physics">Lua Physics</a><ul>
+<li><a href="#scene-simulation">Scene simulation</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+
+        </nav>
+    </aside>
+    <article class="reference">
+        <header class="doc-header">
+            <span class="language">Lua development kit</span>
+            <h1>Lua documentation</h1>
+            <p>Set up the Lua launcher, write your first scene, and explore the scripting API.</p>
+            <a class="button" href="https://github.com/CARCADM/Inlay/releases/latest">Get the Lua kit ↗</a>
+        </header>
+        <div class="reference-search" hidden>
+            <label for="query">Find an API topic</label>
+            <input type="search" id="query" placeholder="Try shadows or setOcclusionCulling" autocomplete="off" aria-controls="matches">
+            <div id="matches" hidden><p id="search-status" role="status"></p><ul></ul></div>
+        </div>
+        <div class="prose"><h2 id="getting-started">Getting started</h2>
+<p>Lua is the primary scene-authoring language for Inlay. The kit includes the Lua 5.4 launcher, packager and optional VS Code support. Start in <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/project/Main.lua">project/Main.lua</a>. The release starter opens an empty window.</p>
+<ol>
+<li>Extract the whole kit to a writable directory on Windows x64. Running the scene requires an OpenGL 4.3 core driver. Packaging also requires Python 3.10+ on PATH.</li>
+<li>With VS Code installed, run <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/setup.bat">setup.bat</a>. It checks for the LuaLS extension (<code>sumneko.lua</code>), installs it from Marketplace if missing and opens the kit folder. First-time installation needs internet access. <code>setup.bat --no-open</code> performs the same checks without opening a window.</li>
+<li>Keep the <strong>kit root</strong> open in VS Code so the workspace tasks, module paths and <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/Definitions/Inlay.lua">Inlay.lua</a> definitions are active. In a Lua file, type <code>Renderer.</code> or press Ctrl+Space inside <code>Input.GetDown("")</code>. Hover over a call for its signature and help.</li>
+<li>Open the command palette and choose <strong>Tasks → Run Task</strong>. Pick <strong>Inlay: Run Lua scene</strong> to play directly from source. Press Escape to exit.</li>
+</ol>
+<p><strong>Ctrl+Shift+B</strong> runs <strong>Inlay: Rebuild release and ZIP</strong>. It replaces the generated <code>Builds/project/</code> and <code>Builds/project.zip</code> after validation. <strong>Inlay: Rebuild debug</strong> writes source files to <code>Builds/Debug/project/</code>. Close the previous game before rebuilding. Keep saves outside these folders.</p>
+<pre><code class="language-text">LuaDevelopment/
+    setup.bat
+    .vscode/
+    .luarc.json
+    Definitions/Inlay.lua
+    api.md
+    packager.py
+    Runtime/
+    project/
+        Main.lua
+        assets/
+            scripts/
+            shaders/
+            textures/
+</code></pre>
+<p>These subfolders are suggestions. Put your own files anywhere under <code>assets/</code> and reference their paths from that root. Examples using images assume you supply them.</p>
+<p>Settings are local to the workspace. Keep definitions outside <code>project/</code> and never import them in game code. The launcher provides the functions at runtime.</p>
+<p>For a different game folder, replace <code>project</code> in <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/.luarc.json">.luarc.json</a> and <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/.vscode/tasks.json">.vscode/tasks.json</a> with its name. You can also run these commands directly from the kit root.</p>
+<pre><code class="language-powershell">.\Runtime\Launcher.exe project
+python packager.py project --zip
+.\Builds\project\project.exe
+</code></pre>
+<p>Release builds compile Lua to stripped bytecode. Add <code>--debug</code> to preserve Lua source, <code>--name "My Game"</code> to rename the executable or <code>--overwrite</code> to replace an existing build. Ship the whole output folder or its ZIP. The game runs without Python or VS Code.</p>
+<p>The launcher and C++ SDK use the same renderer, physics and input code. Lua uses IDs and tables where C++ uses typed objects and references.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Lua scene</th>
+<th>Native C++ scene</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Frame lifecycle</td>
+<td>Start() initializes the scene and Update(dt) draws after the launcher clears.</td>
+<td>Create a Window, poll EventBus, call beginFrame(), draw, then present().</td>
+</tr>
+<tr>
+<td>GameObjects</td>
+<td>GameObject.create returns a scene-owned ID. GameObject.destroy releases it.</td>
+<td>A GameObject owns its components until destruction.</td>
+</tr>
+<tr>
+<td>Transforms</td>
+<td>Use tables with position, Euler rotation in degrees and scale.</td>
+<td>Edit a Transform and convert Euler angles with Math::fromEulerDegrees().</td>
+</tr>
+<tr>
+<td>Materials and assets</td>
+<td>Set texture and shader paths on Renderer.create or Renderer.material.</td>
+<td>Use Texture::load2D and ShaderCompiler::registerShader, then assign them to mesh.material.</td>
+</tr>
+<tr>
+<td>Input</td>
+<td>Input.GetPressed("W") reads the launcher window.</td>
+<td>Input::GetPressed(KeyCode::W, window.id()) can select a window.</td>
+</tr>
+<tr>
+<td>Physics</td>
+<td>Physics.addBody registers tables for Physics.step. Physics.testCollision queries a pair.</td>
+<td>PhysicsWorld stores PhysicsObject copies for step(). PhysicsObject::testCollision queries a pair.</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="api-reference">API reference</h2>
+<p>Lua uses the launcher's window and frame loop. Use the separate C++ kit for manual event polling and buffer swaps, standalone native resources, or draw calls that take explicit view-projection matrices and a caller-owned light collection. The Lua setters below work with launcher-owned meshes and lights.</p>
+<h3 id="lua-first-scene">Lua First scene</h3>
+<p>Keep <code>Main.lua</code> in the project root. It returns a configuration with an ordered <code>scripts</code> array. Each script is a table. A module can return the same table as the inline example below.</p>
+<pre><code class="language-lua">local scene = {}
+local cube
+local angle = 0
+
+function scene.Start()
+    Renderer.background({0.075, 0.115, 0.17})
+    cube = GameObject.create(&quot;cube&quot;, {color = {0.8, 0.35, 0.15}, metallic = 0.6, roughness = 0.35})
+end
+
+function scene.Update(dt)
+    if Input.GetDown(&quot;Escape&quot;) then
+        Input.close()
+        return
+    end
+    angle = angle + 30 * dt
+    Renderer.camera({position = {0, 0, 4}})
+    GameObject.setTransform(cube, {rotation = {15, angle, 0}})
+end
+
+return {
+    window = {title = &quot;First scene&quot;, width = 960, height = 640, vsync = true},
+    scripts = {scene}
+}
+</code></pre>
+<p>One Lua state runs every <code>Start()</code> before the first frame. Create GPU resources in <code>Start</code> or later, after the launcher creates the window. Each frame the launcher polls input, clears the window, calls <code>Update(dt)</code> in script order and presents once. Time is in seconds. Minimized windows still update and skip drawing. Native errors become Lua errors. Use <code>pcall</code> to handle an expected failure.</p>
+<h3 id="gameobjects">GameObjects</h3>
+<p>Use <code>GameObject.create(kind, meshOptions, bodyOptions)</code> in Start or Update. The scene registers the mesh and body automatically. The mesh uses the <a href="#lua-renderer">Renderer options</a> and the body uses <a href="#lua-physics">Physics options</a>. Body transform fields override matching mesh fields. Use matching local dimensions. A unit cube and the default box both have side length 1.</p>
+<pre><code class="language-lua">local crate, ground
+
+function scene.Start()
+    ground = GameObject.create(&quot;cube&quot;, {scale={10,1,10}, position={0,-0.5,0}},
+                               {shape=&quot;aabb&quot;, mass=0})
+    crate = GameObject.create(&quot;cube&quot;, {color={1,0.5,0.1}},
+                              {shape=&quot;obb&quot;, position={0,2,0}, friction=0.7})
+    GameObject.setAngularVelocity(crate, {0,2,0})
+end
+
+function scene.Update(dt)
+    Renderer.camera({position={0,1,6}})
+    Physics.step(math.min(dt, 0.1))
+    if GameObject.hadContact(crate, ground) then
+        GameObject.setColor(crate, {0,1,0})
+    end
+end
+</code></pre>
+<p>Step the scene once per update, including when several scripts or windows share it. Each step updates linked positions and rotations. The launcher draws visible objects at presentation. A separate draw call would draw the same mesh twice.</p>
+<ul>
+<li>Use <code>GameObject.create("triangle")</code> for a visual or <code>GameObject.create(nil, nil, {shape="sphere"})</code> for an invisible body.</li>
+<li><code>GameObject.getTransform(id)</code> returns position, quaternion and scale in a table. <code>GameObject.setTransform(id, changes)</code> patches selected fields. On a body this rebuilds the collider, preserving velocity and gravity. Use velocity for continuous movement.</li>
+<li><code>GameObject.setVisible(id, false)</code> hides a mesh while physics continues. Use true to restore drawing, including after a draw buffer purge. <code>setColor</code> and <code>updateMaterial</code> edit its surface.</li>
+<li><code>GameObject.bodyMotion</code>, <code>setVelocity</code>, <code>setAngularVelocity</code>, <code>setFriction</code>, <code>resetBody</code> and <code>hadContact</code> use the same conventions as Physics and take object IDs.</li>
+<li><code>GameObject.setPhysicsObject(id, options)</code> attaches or replaces the body. Omitted transform fields inherit the current pose. Other fields use creation defaults. Pass nil to detach physics.</li>
+<li><code>GameObject.destroy(id)</code> releases both components and returns false for a stale ID. The launcher releases surviving objects at scene shutdown.</li>
+</ul>
+<p>For direct access, borrow the component IDs. A missing component returns nil. Destroy the owner with <code>GameObject.destroy</code>.</p>
+<pre><code class="language-lua">local mesh = GameObject.renderable(crate)
+local body = GameObject.bodyId(crate)
+Renderer.updateMaterial(mesh, {castShadows=false})
+Physics.setFriction(body, 0.3)
+</code></pre>
+<p>Direct mesh pose changes last until the next simulation write. <code>Physics.replaceBody(body, options)</code> takes a complete description and preserves the ID. <code>Physics.removeBody(body)</code> detaches one body. <code>Physics.clear()</code> removes all bodies, including standalone ones. Affected meshes keep their last pose.</p>
+<h3 id="lua-windows-and-events">Lua windows and events</h3>
+<p><code>Main.lua</code> accepts an optional <code>window.flags</code> integer. Combine <code>WindowFlags.Resizable</code>, <code>Borderless</code>, <code>Hidden</code>, <code>Fullscreen</code> and <code>AlwaysOnTop</code> with bitwise OR. <code>WindowFlags.None</code> clears all flags. The default is resizable. <code>Window.editFlags(mask)</code> replaces all flags, so read <code>Window.flags()</code> first to preserve the existing bits. Hidden windows keep updating.</p>
+<pre><code class="language-lua">-- In Start, keep the returned ID in a module-local variable.
+preview = Window.create({title = &quot;Preview&quot;, width = 640, height = 480,
+                         flags = WindowFlags.Resizable | WindowFlags.Borderless})
+
+-- In Update, after drawing the main view.
+if Window.isOpen(preview) then
+    Window.select(preview)
+    Renderer.camera({position = {0, 0, 5}, halfExtent = 2})
+    Renderer.draw(cube)
+    Window.select(Window.main())
+end
+</code></pre>
+<p>The primary window is selected at the start of each frame. <code>Window.create</code> keeps the current selection. <code>Window.select</code> switches the input and draw target. The launcher clears each target on its first use and presents each drawable target once. Camera and graphics settings are shared, so set the camera for each view. <code>Window.id()</code> and <code>Window.pixelSize()</code> return the selected ID and framebuffer dimensions respectively. <code>Window.setVSync(enabled)</code> returns false if the driver declines. <code>Window.close()</code> closes the selected window. Closing the main window ends the game.</p>
+<p>The launcher polls once. <code>EventBus.RetrieveResults("KeyDown")</code> returns an ordered array of event copies. <code>EventBus.RetrieveLatest("KeyDown")</code> returns one event or <code>nil</code>. Omit the type for all events. <code>EventBus.HasEvents(type)</code> checks the current frame. Use <code>event.windowId</code> to filter windows, <code>event.key</code> and <code>event.isRepeat</code> for keys, and <code>Window.setTextInput(true)</code> with <code>TextInput</code> events for UTF-8 text.</p>
+<h3 id="lua-time-and-math">Lua time and math</h3>
+<p><code>Engine.GetDeltaTime()</code> returns the same seconds as <code>Update(dt)</code>, initially zero. <code>Engine.GetDeltaTimeF()</code> rounds to float. Vectors are two- or three-number arrays. <code>Math.add</code>, <code>multiply</code>, <code>dot</code>, <code>length</code> and <code>normalize</code> work with either dimension. <code>Math.cross</code> takes 3D vectors. <code>Math.radians</code>, <code>degrees</code>, <code>sin</code>, <code>cos</code> and <code>sqrt</code> use engine float math.</p>
+<p><code>Math.rotate({1, 0}, 90)</code> rotates an XY vector by degrees. For 3D, use <code>local q = Math.fromEulerDegrees({0, 90, 0})</code> and <code>Math.rotate({0, 0, -1}, q)</code>. Quaternions use W, X, Y, Z order. <code>Math.compose(left, right)</code> applies the right rotation first. <code>Math.toEulerDegrees(q)</code> returns equivalent angles. A transform accepts either <code>rotation</code> in Euler degrees or <code>quaternion</code>, never both.</p>
+<h3 id="lua-files">Lua Files</h3>
+<p>Choose any subdirectories within <code>assets/</code>. Asset paths include the extension and omit the <code>assets/</code> prefix. Use forward slashes or Lua long strings for literal backslashes.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>File relative to the project</th>
+<th>Lua usage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>assets/textures/tex.png</code></td>
+<td><code>Renderer.create("cube", {texture = [[textures\tex.png]]})</code></td>
+</tr>
+<tr>
+<td><code>assets/effects/warm.inlay</code></td>
+<td><code>Renderer.material(id, {shader = "effects/warm.inlay"})</code></td>
+</tr>
+<tr>
+<td><code>assets/levels/Forest.lua</code></td>
+<td><code>require("levels.Forest")</code></td>
+</tr>
+<tr>
+<td><code>assets/levels/Forest/init.lua</code></td>
+<td><code>require("levels.Forest")</code> when there is no matching file</td>
+</tr>
+<tr>
+<td><code>assets/config/map.txt</code></td>
+<td><code>io.open("assets/config/map.txt", "r")</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The shader and texture loaders reject absolute paths and escapes. Lua imports search assets first, then the project directory for compatibility. The packager compiles modules recursively and preserves relative paths. Standard Lua file I/O uses the game directory. Run trusted code only.</p>
+<h3 id="lua-renderer">Lua Renderer</h3>
+<p>Use three-number arrays for positions, scales, Euler angles in degrees and RGB colors. A transform table accepts <code>position</code>, <code>rotation</code> and <code>scale</code>. Defaults are zero translation, zero rotation and unit scale. The camera faces local −Z with +Y up.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Renderer.create(kind, options)</code></td>
+<td>Returns an integer mesh ID. Options are optional and may include transform fields, material fields and dimensions.</td>
+</tr>
+<tr>
+<td><code>Renderer.draw(id, transform, color)</code></td>
+<td>Draw once this frame. Omit either optional argument or pass <code>nil</code> to keep its last value. A supplied transform replaces all three transform fields.</td>
+</tr>
+<tr>
+<td><code>Renderer.material(id, options)</code></td>
+<td>Replace the material. An empty table restores built-in defaults. Live textures are shared by resolved path.</td>
+</tr>
+<tr>
+<td><code>Renderer.setColor(id, rgb)</code></td>
+<td>Set the base color without drawing or changing other material fields. RGB components must be finite and nonnegative.</td>
+</tr>
+<tr>
+<td><code>Renderer.updateMaterial(id, changes)</code></td>
+<td>Apply only the supplied material fields. Omitted textures and shader stay attached.</td>
+</tr>
+<tr>
+<td><code>Renderer.updateTransform(id, changes)</code></td>
+<td>Apply only the supplied position, rotation or scale. <code>setTransform</code> replaces the entire transform.</td>
+</tr>
+<tr>
+<td><code>Renderer.setSampling(id, slot, changes)</code></td>
+<td>Edit sampling for <code>"texture"</code>, <code>"cubemap"</code> or any PBR map without reloading it.</td>
+</tr>
+<tr>
+<td><code>Renderer.setLighting(id, changes)</code></td>
+<td>Edit the mesh's fallback directional lighting using <code>direction</code>, <code>color</code> or <code>ambient</code>. Direction is the world-space direction in which light travels.</td>
+</tr>
+<tr>
+<td><code>Renderer.destroy(id)</code></td>
+<td>Release a mesh early. Returns false for a missing ID. The scene owns remaining meshes until shutdown.</td>
+</tr>
+<tr>
+<td><code>Renderer.camera(transform)</code></td>
+<td>Set the active camera. Perspective <code>fov</code> defaults to 45 vertical degrees. Set <code>halfExtent</code> for orthographic projection. <code>near</code> and <code>far</code> default to 0.1 and 100. Reapply after resizes.</td>
+</tr>
+<tr>
+<td><code>Renderer.rotate(vector, angles)</code></td>
+<td>Return a new vector rotated by Euler degrees using engine math.</td>
+</tr>
+<tr>
+<td><code>Renderer.background(rgb)</code></td>
+<td>Set the next clear color.</td>
+</tr>
+<tr>
+<td><code>Renderer.culling(enabled)</code></td>
+<td>Toggle backface culling, including one-sided panels.</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>"triangle"</code> and <code>"cube"</code> accept <code>side</code> (1). <code>"rectangle"</code> accepts <code>width</code> and <code>height</code> (1 each). <code>"prism"</code> accepts <code>radius</code> (0.5), <code>depth</code> (1) and <code>sides</code> (3 to 4096, default 3). Triangles and rectangles default to unlit materials. Cubes and prisms use lighting. Set <code>repeatU</code> and <code>repeatV</code> at creation for UV scale.</p>
+<h4 id="draw-buffer">Draw buffer</h4>
+<p>Changes made with the setters apply to both immediate draws and registered meshes. For example, after registration you can tint and move a mesh without issuing an extra draw.</p>
+<pre><code class="language-lua">Renderer.setColor(mesh, {1, 0.45, 0.2})
+Renderer.updateMaterial(mesh, {opacity = 0.8})
+Renderer.updateTransform(mesh, {position = {0.25, 0, 0}})
+</code></pre>
+<p>Use <code>Renderer.RegisterRenderable(id)</code> once in <code>Start</code> or <code>Update</code>. The launcher draws the mesh just before each drawable window it presents. Buffered draws follow immediate draws. Each presentation draws opaque and cutout 3D meshes first, then blended 3D meshes from far to near using the transformed center of each mesh’s bounds. Equal depths keep registration order. 2D meshes keep their original slots. For immediate rendering, submit opaque meshes first and blended meshes back to front. Intersecting translucent meshes may need to be split for accurate sorting. Setting the scene ambient light or adding a light enables scene lighting for buffered 3D meshes.</p>
+<pre><code class="language-lua">local mesh = Renderer.create(&quot;rectangle&quot;)
+Renderer.RegisterRenderable(mesh)
+
+-- In Update, change the transform without issuing a second draw.
+Renderer.setTransform(mesh, {position = {0.25, 0, 0}})
+
+-- When done, remove a registration or clear the entire buffer.
+Renderer.RemoveRenderable(mesh)
+Renderer.PurgeDrawBuffer()
+</code></pre>
+<p>Duplicate registration returns <code>false</code>, and removal returns whether the live mesh was registered. Purging leaves mesh IDs usable. Destroying a mesh also unregisters it. Use immediate <code>Renderer.draw</code> for per-window control.</p>
+<h4 id="custom-geometry-and-textures">Custom geometry and textures</h4>
+<p>Use one-based triangle indices in Lua. Each optional <code>normals</code> and <code>texCoords</code> array must match the vertex count. The engine generates missing attributes. <code>renderType</code> defaults to <code>"3D"</code>.</p>
+<pre><code class="language-lua">local panel = Renderer.create(&quot;mesh&quot;, {
+    renderType = &quot;2D&quot;,
+    points = {{-1, -1, 0}, {1, -1, 0}, {0, 1, 0}},
+    indices = {1, 2, 3},
+    texCoords = {{0, 0}, {1, 0}, {0.5, 1}},
+    texture = &quot;textures/brick.jpg&quot;, minFilter = &quot;linear&quot;, magFilter = &quot;nearest&quot;
+})
+Renderer.uvRegion(panel, {0, 0}, {0.5, 1})  -- Left half of the image.
+</code></pre>
+<p><code>alphaCutoff</code> defaults to 0, which allows translucent surfaces to blend with depth writes temporarily disabled. Set a value in (0, 1] for fences, leaves or other cutouts. Built-in shaders discard pixels where opacity times the sampled base texture and cubemap alpha falls below the threshold. Surviving pixels are opaque and follow the configured depth settings. The shadow pass uses the same mask and UV region. Custom fragment shaders should implement the same comparison with <code>material.alphaCutoff</code> and <code>discard</code>.</p>
+<p>Repeated loads of a resolved path or an ordered set of cubemap faces share the live GPU image. Each slot keeps independent wrapping, filtering and mipmap settings. The cache holds weak references, so a later request reloads from disk once the last owner releases the image.</p>
+<p>Use <code>GameObject.updateMaterial(id, {alphaCutoff = 0.5})</code> to enable a cutout.</p>
+<p>Material fields include <code>color</code>, <code>ambient</code>, <code>diffuse</code>, <code>specular</code>, <code>shininess</code>, <code>opacity</code>, <code>texture</code> (2D), <code>cubemap</code> and <code>shader</code>. A cubemap table supplies six equally sized square image paths named <code>positiveX</code>, <code>negativeX</code>, <code>positiveY</code>, <code>negativeY</code>, <code>positiveZ</code> and <code>negativeZ</code>. <code>Renderer.textureSize(id, "cubemap")</code> returns width, height and mip count or <code>nil</code> for an empty slot. Omit the slot for the 2D texture.</p>
+<p><code>wrap</code> sets all axes to <code>"clamp"</code>, <code>"repeat"</code> or <code>"mirror"</code>. Override individual axes with <code>wrapU</code>, <code>wrapV</code> or <code>wrapW</code>. <code>minFilter</code> and <code>magFilter</code> accept <code>"linear"</code> or <code>"nearest"</code>. <code>mipmap</code> also accepts <code>"disabled"</code>. Sampling passed to <code>material</code> or <code>updateMaterial</code> applies to all slots. Use <code>setSampling</code> to configure them independently. In <code>updateMaterial</code>, pass <code>texture = ""</code> or <code>cubemap = false</code> to clear that image slot, or <code>shader = ""</code> to use the built-in shader. UV regions use a normalized bottom-left offset and scale, independent of the material.</p>
+<p><code>Core.graphicsSettings()</code> returns a snapshot. <code>Core.setGraphicsSettings({rasterMode = "wireframe"})</code> changes only the specified fields. Other options include <code>"fill"</code>, <code>frontFace</code> (<code>"ccw"</code> or <code>"cw"</code>), <code>depthComparison</code> (<code>"less"</code> or <code>"lessEqual"</code>), and the booleans <code>depthTest</code>, <code>depthWrite</code> and <code>backfaceCulling</code>. These affect every window. Disabling depth or reversing face winding can hide objects or make draw order visible. <code>Core.resetGraphicsSettings()</code> restores defaults.</p>
+<h4 id="frustum-culling">Frustum culling</h4>
+<p>Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.</p>
+<p>Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.</p>
+<p>For shaders that displace vertices beyond the original bounds, pass <code>frustumCulling = false</code> in the mesh options or call <code>Renderer.setFrustumCulling(id, false)</code>. Use a renderer or GameObject ID. Pass <code>true</code> to restore camera culling. <code>Renderer.culling</code> controls triangle back faces separately.</p>
+<h4 id="hi-z-occlusion-culling">Hi-Z occlusion culling</h4>
+<p>Enable hierarchical depth testing in <code>Start()</code>. The setting defaults to off. It applies to each window at its next frame start. Each window keeps its own depth.</p>
+<pre><code class="language-lua">Core.setOcclusionCulling(true)
+local enabled = Core.occlusionCulling()
+</code></pre>
+<p>Pass <code>false</code> to disable it. <code>Core.resetGraphicsSettings()</code> also turns it off. The getter reports the requested setting.</p>
+<ul>
+<li><strong>Draw solid walls first</strong> when drawing manually. Only depth already written this frame can hide later draws. With depth testing and writes enabled, the buffer sorts solid and cutout 3D meshes near to far. Blended meshes keep their far-to-near order and 2D meshes keep their slots.</li>
+<li><strong>Hidden meshes stay registered.</strong> The camera draw skips geometry and texture requests when depth covers the whole projected bounding box. Existing allocations stay resident until unloaded. A shadow redraw can still request geometry and a cutout mask. Other visible users of a shared texture can also load it.</li>
+<li><strong>Visibility is conservative.</strong> A gap, an uncovered MSAA sample, a near-plane intersection or a partly covered edge tile can keep the draw. Blended surfaces do not write depth. Disabling depth testing or using wireframe bypasses Hi-Z. Use <code>Renderer.setFrustumCulling(id, false)</code> for shaders that extend the mesh bounds or write custom depth. This disables both camera tests for that mesh.</li>
+</ul>
+<p>Profile with your scene. Reading reduced depth back from the GPU can outweigh the saved draws in open scenes. The scene framebuffer and Hi-Z storage are separate from the texture and geometry budgets.</p>
+<h4 id="gpu-geometry-residency">GPU geometry residency</h4>
+<p>After opening a window, use <code>GPUResourceManager</code> on the main thread. A mesh starts resident. Hide it or stop drawing it before unloading if you want it to stay out of GPU memory.</p>
+<pre><code class="language-lua">local gpu = GPUResourceManager
+gpu.setGeometryBudget(64 * 1024 * 1024)
+local wall = GameObject.create(&quot;cube&quot;)
+GameObject.setVisible(wall, false)
+gpu.unload(wall, &quot;geometry&quot;)
+
+-- Later, preload before showing it or let the next draw upload it.
+gpu.load(wall, &quot;geometry&quot;)
+GameObject.setVisible(wall, true)
+</code></pre>
+<p>Pass a renderer or GameObject ID and <code>"geometry"</code> to <code>load</code>, <code>unload</code>, <code>isResident</code> or <code>sizeBytes</code>. Omitting the slot selects the base texture. Use <code>pcall(gpu.load, wall, "geometry")</code> to handle a failed upload before presentation.</p>
+<p>Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>geometryUsage()</code></td>
+<td>Resident vertex and index bytes across windows, including the skybox cube when present.</td>
+</tr>
+<tr>
+<td><code>geometryCount()</code></td>
+<td>Number of resident meshes.</td>
+</tr>
+<tr>
+<td><code>setGeometryBudget(bytes)</code>, <code>geometryBudget()</code></td>
+<td>Set or read the independent geometry limit. Zero means unlimited and is the default.</td>
+</tr>
+<tr>
+<td><code>trimGeometryTo(bytes)</code></td>
+<td>Explicitly release least recently used meshes until usage fits. Returns bytes freed. Zero releases all managed geometry.</td>
+</tr>
+</tbody>
+</table></div>
+<p>A positive limit below current usage raises an error. An upload exceeding the limit also raises an error. Unload other geometry or increase the budget before retrying. Texture controls and accounting are independent.</p>
+<h4 id="gpu-texture-residency">GPU texture residency</h4>
+<p>Call <code>GPUResourceManager</code> on the main thread after creating a window. The budget applies across all windows. A texture shared by several materials has one allocation. Unloading any copy releases the GPU image and its samplers for all copies. Hiding an object alone keeps its textures resident.</p>
+<pre><code class="language-lua">local gpu = GPUResourceManager
+gpu.setBudget(256 * 1024 * 1024) -- 256 MiB
+local wall = GameObject.create(&quot;cube&quot;, {texture = &quot;textures/brick.png&quot;})
+GameObject.setVisible(wall, false)
+gpu.unload(wall)
+
+-- Later, preload before showing it to avoid a synchronous load during drawing.
+gpu.load(wall)
+GameObject.setVisible(wall, true)
+</code></pre>
+<p>Use a GameObject or renderer ID for <code>load</code>, <code>unload</code>, <code>isResident</code> and <code>sizeBytes</code>. The optional second argument defaults to <code>"texture"</code> and accepts every material slot, including <code>"normalMap"</code> and <code>"cubemap"</code>. Use <code>gpu.unload("skybox")</code> for the global sky. Use <code>pcall(gpu.load, wall)</code> to catch errors before the automatic draw at presentation.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setBudget(bytes)</code>, <code>budget()</code></td>
+<td>Set or read the hard texture limit. Zero means unlimited and is the default. A positive limit below current usage is rejected.</td>
+</tr>
+<tr>
+<td><code>usage()</code>, <code>residentCount()</code></td>
+<td>Estimated resident bytes and unique image count. One cubemap counts as one image.</td>
+</tr>
+<tr>
+<td><code>sizeBytes</code>, <code>isResident</code></td>
+<td>Inspect the last successful upload size and current residency without loading. Empty slots return zero and false.</td>
+</tr>
+<tr>
+<td><code>unload</code></td>
+<td>Release storage. Returns true if the image was resident.</td>
+</tr>
+<tr>
+<td><code>load</code></td>
+<td>Make the image resident now. Empty slots raise an error.</td>
+</tr>
+<tr>
+<td><code>trimTo(bytes)</code></td>
+<td>Explicitly unload least recently used images until usage fits. Returns bytes released. Zero unloads all managed textures.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The manager counts four bytes per RGBA8 texel across every mip and cube face. Driver overhead, framebuffers, shadow maps, buffers and shaders are outside this budget. A request that exceeds the budget raises an error. Choose images to unload, call <code>trimTo</code>, or raise the budget before retrying. Trimming can include visible images. Their next use requests them again.</p>
+<p>Each live handle retains its original resolved paths. Loading the same paths or drawing a surface that needs the image reloads it synchronously, including during shadow rendering. Keep the source files available. Failed uploads preserve the handle for retry. Dropping the last reference releases the image. Destroying the last window releases all remaining GPU images and resets the limit.</p>
+<h4 id="hdr-and-bloom">HDR and bloom</h4>
+<pre><code class="language-lua">-- In Start
+Core.setHDR({enabled = true, exposure = 1.2})
+Core.setBloom({enabled = true, threshold = 1, intensity = 0.2, radius = 1})
+
+-- During Update, change only the supplied fields.
+Core.setBloom({intensity = 0.35})
+Core.setHDR({exposure = 0.9})
+</code></pre>
+<p>Read a copy with <code>Core.hdr()</code> or <code>Core.bloom()</code>. Pass <code>{enabled = false}</code> to the corresponding setter to disable an effect.</p>
+<p>Both effects default to off. Each window captures the shared settings at frame start. Resetting graphics settings restores the defaults. Invalid values raise an error and preserve the previous settings.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HDR exposure</td>
+<td>1</td>
+<td>Positive linear multiplier. Doubling adds one stop.</td>
+</tr>
+<tr>
+<td>Bloom threshold</td>
+<td>1</td>
+<td>Nonnegative luminance cutoff before exposure. Only the excess contributes.</td>
+</tr>
+<tr>
+<td>Bloom intensity</td>
+<td>0.15</td>
+<td>Nonnegative multiplier for the blurred highlights.</td>
+</tr>
+<tr>
+<td>Bloom radius</td>
+<td>1</td>
+<td>Sample spacing in half-resolution pixels, greater than 0 and at most 4.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Either effect enables scene-linear rendering in RGBA16F. Bloom on its own uses exposure 1. The engine resolves MSAA, adds bloom, applies exposure and Reinhard tone mapping, encodes to sRGB, then applies the optional gamma adjustment. The final image targets an SDR display. For a visible glow, try a white emissive material with strength 5 against a dark background.</p>
+<p>Clear colors and custom shader RGB outputs are linear in this mode. Built-in shaders decode sRGB base images and skyboxes. Custom shaders can declare <code>uniform bool linearOutput;</code> and return linear values when true, including values above 1. Leave display encoding to the final pass in that case.</p>
+<h4 id="msaa-and-output-gamma">MSAA and output gamma</h4>
+<pre><code class="language-lua">-- In Start, keep the default if the GPU declines 4x.
+local supported = pcall(Core.setMSAA, 4)
+Core.setGamma(1.1)
+-- Use Core.setMSAA(0) and Core.setGamma(1) to restore neutral output.
+</code></pre>
+<p>Settings apply across windows at the start of each frame. Changes during a frame take effect on the next one. Read the requested values with <code>Core.msaa()</code> and <code>Core.gamma()</code>. These controls are separate from the raster settings snapshot. <code>Core.resetGraphicsSettings()</code> resets both groups.</p>
+<p>MSAA accepts 0 (default, off), 2, 4 or 8 samples per pixel. Unsupported counts raise an error and preserve the current setting. Higher sample counts increase GPU memory use and bandwidth. MSAA smooths geometry edges before the display pass.</p>
+<p>Gamma is a positive, finite adjustment to the completed image. The default 1 preserves existing colors. Values above 1 brighten midtones and values below 1 darken them. The display pass computes <code>pow(max(rgb, 0), 1 / gamma)</code> and preserves alpha. Built-in PBR shading already applies sRGB encoding, so start near 1.</p>
+<h4 id="skybox">Skybox</h4>
+<p>Call <code>Renderer.setSkybox</code> in <code>Start</code> with a cubemap. Subsequent calls update just the supplied fields. Set the view with <code>Renderer.camera</code> during <code>Update</code>.</p>
+<pre><code class="language-lua">Renderer.setSkybox({
+    cubemap = {
+        positiveX = &quot;sky/px.png&quot;, negativeX = &quot;sky/nx.png&quot;,
+        positiveY = &quot;sky/py.png&quot;, negativeY = &quot;sky/ny.png&quot;,
+        positiveZ = &quot;sky/pz.png&quot;, negativeZ = &quot;sky/nz.png&quot;
+    },
+    intensity = 0.85
+})
+
+-- Later, rotate and tint the existing sky.
+Renderer.setSkybox({yaw = 45, tint = {0.9, 0.95, 1}})
+</code></pre>
+<p>Use <code>Renderer.setSkybox({enabled = false})</code> to hide the sky and <code>Renderer.setSkybox({enabled = true})</code> to show it again. Use <code>Renderer.setSkybox(false)</code> to release it and reveal the <code>Renderer.background</code> color.</p>
+<p>Inlay shares one unlit skybox across windows. Load six equally sized square images under <code>assets/</code> in the existing cubemap orientation. Set a perspective camera before the first draw. The sky follows camera rotation and field of view, ignores translation, and leaves depth, lighting and shadows alone. Orthographic views and windows without an active viewer use the clear color.</p>
+<p>The sky draws once per cleared frame, before the first immediate or buffered mesh, including frames with no meshes. Changes after the first draw take effect on the next frame. Tint defaults to white, intensity to 1, yaw to 0 degrees about world Y, and enabled to true. Tint and intensity are nonnegative multipliers. Closing the last window releases the global skybox.</p>
+<h4 id="physically-based-materials">Physically based materials</h4>
+<p>The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX microfacets, Smith masking and Schlick Fresnel. Point and spot lights use inverse-square attenuation with a smooth cutoff at their range. Revisit brightness values from older scenes. Lighting uses linear RGB, followed by Reinhard tone mapping and sRGB output. The unlit 2D shader still multiplies the image by the tint.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>metallic</code></td>
+<td>0</td>
+<td>0 for a dielectric, 1 for a metal whose reflection is tinted by base color</td>
+</tr>
+<tr>
+<td><code>roughness</code></td>
+<td>0.5</td>
+<td>0 for polished, 1 for matte. Shading uses a minimum of 0.045 for numerical stability.</td>
+</tr>
+<tr>
+<td><code>ambientOcclusion</code></td>
+<td>1</td>
+<td>Ambient visibility. Zero blocks the ambient term only.</td>
+</tr>
+<tr>
+<td><code>normalScale</code></td>
+<td>1</td>
+<td>Nonnegative strength of tangent-space XY perturbations</td>
+</tr>
+<tr>
+<td><code>emissiveColor</code>, <code>emissiveStrength</code></td>
+<td>Black, 1</td>
+<td>Linear RGB times a nonnegative multiplier. Emission brightens the surface itself.</td>
+</tr>
+<tr>
+<td><code>normalMap</code></td>
+<td>Empty</td>
+<td>Linear RGB tangent-space normals, +Y up. Provide nondegenerate UVs.</td>
+</tr>
+<tr>
+<td><code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code></td>
+<td>Empty</td>
+<td>Red channel of each linear image multiplies its matching scalar</td>
+</tr>
+<tr>
+<td><code>emissiveMap</code></td>
+<td>Empty</td>
+<td>sRGB image multiplied by emission color and strength</td>
+</tr>
+</tbody>
+</table></div>
+<p>Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Bloom runs on the completed scene. Environment reflections and indirect bounces are outside this model.</p>
+<pre><code class="language-lua">local ball = GameObject.create(&quot;cube&quot;, {color = {1, 0.52, 0.18}, metallic = 1, roughness = 0.24})
+GameObject.updateMaterial(ball, {roughness = 0.7, normalMap = &quot;textures/normal.png&quot;})
+Renderer.setSampling(GameObject.renderable(ball), &quot;normalMap&quot;, {wrap = &quot;repeat&quot;})
+</code></pre>
+<p>Each map accepts an asset-relative path. Set its field to <code>""</code> to clear it. <code>Renderer.textureSize</code> and <code>Renderer.setSampling</code> accept all map names. The old <code>specular</code> and <code>shininess</code> values remain available for custom shaders. Use <code>metallic</code> and <code>roughness</code> for the built-in shader.</p>
+<h4 id="shader-programs">Shader programs</h4>
+<h5 id="sisl-and-disk-caching">SiSL and disk caching</h5>
+<p>Use a single asset path such as <code>shaders/surface.sisl</code> for a Simple Shader Language program. Save its stages as <code>assets/shaders/surface.vert.sisl</code> and <code>assets/shaders/surface.frag.sisl</code>. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.</p>
+<p>Use <code>vec3 position</code>, <code>vec3 normal</code> and <code>vec2 texCoord</code> (or <code>uv</code>) for mesh inputs. Write <code>out vec4 clipPosition;</code>. Matching vertex outputs and fragment inputs share a name and type. Inlay supplies <code>model</code>, <code>viewProjection</code>, <code>normalMatrix</code>, <code>uvScale</code>, <code>uvOffset</code>, <code>cameraPosition</code>, <code>lightDirection</code>, <code>lightColor</code>, <code>lightAmbientColor</code> and <code>sceneAmbientColor</code>. Declare material fields directly by name, for example <code>uniform vec3 baseColor;</code> and <code>uniform float opacity;</code>. Use <code>albedo</code> or <code>surfaceTexture</code> for the base image. Other supported textures are <code>normalMap</code>, <code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code> and <code>emissiveMap</code>. Each slot uses its material sampling settings and accepts one sampler. Inlay rejects unknown uniform and texture bindings.</p>
+<p>Inlay embeds the unlit, metallic-roughness and shadow-depth SiSL shaders in the DLL. Default materials work without shader assets. Use the same bindings in custom SiSL files. Declare only the inputs you need.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>SiSL declaration</th>
+<th>What Inlay supplies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uniform textureCube surfaceCubemap;</code></td>
+<td>The six material faces. Sample with a local direction.</td>
+</tr>
+<tr>
+<td><code>uniform bool hasTexture2D;</code>, <code>uniform bool hasCubemap;</code></td>
+<td>Whether each base image is bound.</td>
+</tr>
+<tr>
+<td><code>uniform bool hasNormalMap;</code></td>
+<td>Presence of the normal map. Use <code>hasMetallicMap</code>, <code>hasRoughnessMap</code>, <code>hasOcclusionMap</code> and <code>hasEmissiveMap</code> for the other slots.</td>
+</tr>
+<tr>
+<td><code>uniform int sceneLightCount;</code></td>
+<td>Number of scene lights. Zero means an empty scene. A negative count selects the renderer’s fallback light.</td>
+</tr>
+<tr>
+<td><code>uniform bool receiveShadows;</code></td>
+<td>Whether this draw receives the prepared scene shadows.</td>
+</tr>
+<tr>
+<td><code>uniform texture2DArray shadowMaps;</code></td>
+<td>Depth layers. Use <code>textureSize</code> and <code>texelFetch</code> with a sampler and integer mip <code>0i</code>.</td>
+</tr>
+</tbody>
+</table></div>
+<p>To read the dynamic light buffer, place these declarations inside your stage. The name <code>lights</code>, slot, field types and field order must match. Each record occupies 144 bytes.</p>
+<pre><code class="language-sisl">struct SceneLight {
+    vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
+    vec4 directionRange;  // xyz travel direction, w range
+    vec4 colorIntensity;  // rgb linear color, w intensity
+    vec4 spotCosines;     // xy inner and outer cosine
+    vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
+    mat4 shadowMatrix;
+}
+storage readonly SceneLight lights[] binding(0);
+uniform int sceneLightCount;
+</code></pre>
+<p>Iterate with <code>for (let i = 0i; i &lt; sceneLightCount; ++i)</code>. For shadow data, check <code>receiveShadows</code> and skip a zero <code>lights[i].shadowSettings.x</code>. A positive value identifies one projected layer. A negative value identifies six consecutive faces in +X, −X, +Y, −Y, +Z, −Z order. Start at <code>int(abs(layer)) - 1i</code>. Six-face projections use light-relative coordinates rotated into the chosen face.</p>
+<p>Legacy light arrays (<code>sceneLightPositionType</code>, <code>sceneLightDirectionRange</code>, <code>sceneLightColorIntensity</code>, <code>sceneLightSpotCosines</code>, <code>shadowSettings</code> and <code>shadowMatrices</code>) support up to 16 entries. They limit the active count to the shortest active array. The legacy directional path uses <code>directionalShadowMap</code>, <code>shadowViewProjection</code> and <code>shadowLightIndex</code>. Use the storage buffer for larger scenes.</p>
+<p>Windows enables disk caching by default in <code>.shader-cache/</code> next to <code>assets/</code>. SiSL entries use the <code>.sislc</code> extension. Inlay fingerprints both stage sources, including embedded sources for built-ins. A valid hit restores the program and its bindings, skipping SiSL parsing, validation, translation and driver compilation. An edit, GPU or driver change, or damaged binary causes a rebuild. A successful rebuild replaces the previous version of that shader. The first run after this cache format upgrade recompiles older entries.</p>
+<p>Inlay removes entries unused for 30 days and evicts older programs to keep the cache within 256 entries and 128 MiB. Locked files may delay cleanup. The switch controls disk reads, writes and cleanup for subsequent loads and reloads across the process. Live program sharing still applies. You can delete the folder with the application closed.</p>
+<p>Call the switch at the top of Main.lua to control startup caching. Load assets in Start.</p>
+<pre><code class="language-lua">Shader.setCacheEnabled(false) -- Optional. Omit to use the disk cache.
+local scene = {}
+function scene.Start()
+    local path = Shader.load(&quot;shaders/surface.sisl&quot;)
+    GameObject.create(&quot;cube&quot;, {shader = path, texture = &quot;TextTexture.jpg&quot;})
+    print(Shader.cacheEnabled(), Shader.loadedFromCache(path))
+end
+return {scripts = {scene}}
+</code></pre>
+<p>The packager includes the SiSL stages and excludes the local cache. Each packaged copy builds its own binaries.</p>
+<h5 id="custom-glsl-programs">Custom GLSL programs</h5>
+<p>A graphics <code>.inlay</code> file needs exactly one <code>#stage vertex</code> and one <code>#stage fragment</code>. Add one optional <code>#stage geometry</code> using <code>layout(triangles) in;</code>. A compute file contains only <code>#stage compute</code>. Use each marker on its own line. Each section has its own GLSL source and version directive. Blank lines and <code>//</code> comments may precede the first stage. Existing GLSL 330 graphics shaders still work. Use GLSL 430 for compute and shader storage. Errors identify the asset and the offending section or link step.</p>
+<p>Save this graphics program as <code>assets/shaders/example.inlay</code>. The middle stage forwards one triangle. Remove that entire stage for a two-stage program with the same output.</p>
+<pre><code class="language-glsl">#stage vertex
+#version 430 core
+layout(location = 0) in vec3 position;
+uniform mat4 model, viewProjection;
+void main() {
+    gl_Position = viewProjection * model * vec4(position, 1.0);
+}
+
+#stage geometry
+#version 430 core
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+void main() {
+    for (int i = 0; i &lt; 3; ++i) {
+        gl_Position = gl_in[i].gl_Position;
+        EmitVertex();
+    }
+    EndPrimitive();
+}
+
+#stage fragment
+#version 430 core
+struct Material { vec3 baseColor; };
+uniform Material material;
+out vec4 fragmentColor;
+void main() {
+    fragmentColor = vec4(material.baseColor, 1.0);
+}
+</code></pre>
+<p>Save this compute example as <code>assets/shaders/double.inlay</code>.</p>
+<pre><code class="language-glsl">#stage compute
+#version 430 core
+layout(local_size_x = 8) in;
+layout(std430, binding = 1) buffer Data { float values[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i &lt; values.length()) values[i] *= 2.0;
+}
+</code></pre>
+<p>Dispatch takes a nonempty array of floats and optional <strong>workgroup counts</strong> X, Y, Z, each defaulting to 1. One group above runs eight invocations. For larger arrays round the group count up and guard the last group. Keep accesses in bounds and use only the provided buffer. Dispatch waits for GPU readback and returns a fresh array. Prefer setup or occasional batch work over per-object dispatches. Only graphics programs can be assigned to materials. Create a window before loading programs.</p>
+<pre><code class="language-lua">local program = Shader.load(&quot;shaders/example.inlay&quot;)
+assert(Shader.hasGeometry(program))
+local panel = GameObject.create(&quot;rectangle&quot;, {shader = program, color = {1, 0.4, 0.2}})
+
+local kernel = Shader.load(&quot;shaders/double.inlay&quot;)
+assert(Shader.isCompute(kernel))
+local values = Shader.dispatch(kernel, {1, 2, 3})  -- {2, 4, 6}
+</code></pre>
+<p>In <code>Start</code> or <code>Update</code>, <code>Shader.load(path)</code> compiles and caches an asset and returns its path. The other methods also accept paths directly. Use <code>Shader.hasGeometry(path)</code> to inspect a graphics shader and <code>GameObject.updateMaterial(id, {shader = path})</code> to select it per object. Call <code>pcall(Shader.load, path)</code> to handle failures.</p>
+<p><code>Shader.reload(path)</code> recompiles a cached program and returns its path. All materials sharing that program pick up the change on their next draw. An uncached asset loads on first use. Failures, including changes between graphics and compute, preserve the previous program.</p>
+<pre><code class="language-lua">if Input.GetDown(&quot;R&quot;) then
+    local ok, message = pcall(Shader.reload, &quot;shaders/example.inlay&quot;)
+    if not ok then print(message) end
+end
+</code></pre>
+<p>Graphics stages receive position, normal and UV attributes at locations 0, 1 and 2. Use <code>uniform mat4 model, viewProjection;</code> and <code>uniform mat3 normalMatrix;</code>. For a tint declare <code>struct Material { vec3 baseColor; };</code> and <code>uniform Material material;</code>. The numeric PBR fields above have the same names under <code>material</code> in GLSL. Maps are top-level sampler2D uniforms with matching presence flags such as <code>hasNormalMap</code>.</p>
+<h4 id="lights">Lights</h4>
+<p>The renderer uploads one shader storage buffer per scene. Each record is 144 bytes. The GPU's maximum shader storage block size limits the count and an oversized scene fails on draw. Every additional light adds shading work. Turn off shadows on decorative lights.</p>
+<p>Custom GLSL 430 graphics shaders can read the same data. Keep the block name, layout and field order exactly as shown.</p>
+<pre><code class="language-glsl">struct SceneLight {
+    vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
+    vec4 directionRange;  // xyz travel direction, w range
+    vec4 colorIntensity;  // rgb linear color, w intensity
+    vec4 spotCosines;     // xy inner and outer cosine
+    vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
+    mat4 shadowMatrix;
+};
+layout(std430, binding = 0) readonly buffer SceneLights { SceneLight lights[]; };
+uniform int sceneLightCount;
+uniform vec3 sceneAmbientColor;
+uniform bool receiveShadows;
+uniform sampler2DArray shadowMaps;
+</code></pre>
+<p>Iterate from 0 up to but excluding <code>sceneLightCount</code>. A negative count selects fallback lighting. An empty scene has count zero. Only sample shadows when <code>receiveShadows</code> is true and the layer is nonzero. Positive layers select a single view, negative layers select six faces. The first texture layer is <code>int(abs(layer)) - 1</code>. Legacy uniform arrays still work with the count limited to the smallest active array, at most 16.</p>
+<p><code>Renderer.editLight(id, {intensity = 0.5})</code> changes only the intensity. Omitted fields keep their current values. <code>Renderer.updateLight</code> still replaces the full light and requires its type. Buffered and immediate 3D draws use scene lighting once it has been enabled through <code>addLight</code> or <code>ambient</code>.</p>
+<p><code>Renderer.ambient(rgb)</code> sets the global ambient color. <code>Renderer.addLight(options)</code> returns a light ID. Use <code>Renderer.removeLight(id)</code> to remove it and get a boolean success value. Scene light storage grows dynamically. Calling either ambient or addLight enables scene lighting. Removing the last light leaves ambient lighting active.</p>
+<pre><code class="language-lua">local sun = Renderer.addLight({
+    type = &quot;directional&quot;, rotation = {-36, 22, 0}, intensity = 0.85
+})
+</code></pre>
+<p>Light types are <code>"directional"</code>, <code>"point"</code> and <code>"spot"</code>. All take <code>color</code> and <code>intensity</code>. Directional and spot lights aim down rotated local −Z. Point and spot lights use <code>position</code> and positive <code>range</code>. Spot half angles in degrees satisfy <code>0 &lt;= inner &lt; outer &lt;= 90</code>. <code>Renderer.updateLight(id, options)</code> replaces a light and retains its ID. Supply the full description including its type.</p>
+<h4 id="scene-shadows">Scene shadows</h4>
+<p>The DrawBuffer prepares shadows for participating directional, point and spot lights within the scene’s shadow budget. A shadow dims only that light's direct diffuse and specular contribution. Ambient illumination and other lights remain independent.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Light <code>castShadows</code></td>
+<td><code>true</code></td>
+<td>Allow geometry to block this light.</td>
+</tr>
+<tr>
+<td>Light <code>receiveShadows</code></td>
+<td><code>true</code></td>
+<td>Apply occlusion to the light's contribution on receiving surfaces.</td>
+</tr>
+<tr>
+<td>Material <code>castShadows</code></td>
+<td><code>true</code></td>
+<td>Include this opaque or cutout 3D mesh in the caster set.</td>
+</tr>
+<tr>
+<td>Material <code>receiveShadows</code></td>
+<td><code>true</code></td>
+<td>Shade this 3D surface using participating lights' shadows.</td>
+</tr>
+<tr>
+<td>Light <code>shadowStrength</code></td>
+<td><code>1</code></td>
+<td>Fraction of direct light removed in full shadow, from 0 to 1.</td>
+</tr>
+<tr>
+<td>Light <code>shadowBias</code></td>
+<td><code>0.00005</code></td>
+<td>Normalized depth offset from 0 to 1. Increase slightly to reduce self-shadow speckles. Excess bias separates shadows from objects.</td>
+</tr>
+<tr>
+<td>Light <code>shadowPriority</code></td>
+<td><code>0</code></td>
+<td>Signed 32-bit integer. Higher numbers claim shadow faces first.</td>
+</tr>
+<tr>
+<td>Light <code>shadowFilterRadius</code></td>
+<td><code>1</code></td>
+<td>Use 0 for a hard edge, 1 for 3×3 filtering or 2 for 5×5 filtering.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Both light flags must be enabled. A caster needs its material's <code>castShadows</code>, and a receiver needs its material's <code>receiveShadows</code>. These can be different objects. A mesh needs both flags to shadow itself. Only opaque and cutout 3D meshes cast shadows. A light with either flag disabled or zero shadow strength still illuminates the scene.</p>
+<p>Set material flags with <code>Renderer.create</code>, <code>Renderer.material</code> or <code>Renderer.updateMaterial</code>. Set light options when creating the light or change selected fields with <code>Renderer.editLight</code>.</p>
+<pre><code class="language-lua">Renderer.addLight({type = &quot;directional&quot;, rotation = {-36, 22, 0}})
+local lamp = Renderer.addLight({type = &quot;point&quot;, position = {2, 3, 1}})
+Renderer.editLight(lamp, {shadowStrength = 0.8, shadowFilterRadius = 2, shadowPriority = 10})
+Renderer.setShadowBounds({minimum = {-7, -0.3, -8}, maximum = {7, 3.5, 8}, resolution = 1024})
+Renderer.updateMaterial(floorMesh, {castShadows = false})
+Renderer.RegisterRenderable(floorMesh)
+Renderer.RegisterRenderable(cubeMesh)
+</code></pre>
+<p>The default budget is 96 shadow faces, capped by the GPU array-layer limit. Inlay considers eligible lights by descending <code>shadowPriority</code> with insertion order breaking ties. If a light needs more faces than remain, Inlay tries the next light. Zero-intensity lights keep their scene indices and skip built-in shading and shadow allocation. Lights outside the budget still illuminate the scene. A budget of zero disables shadow maps. Use <code>Renderer.setShadowBounds({layerBudget = 24})</code> to adjust it.</p>
+<p>Directional bounds default to <code>{-10, -5, -10}</code> through <code>{10, 10, 10}</code> in world units. Local lights use their own position and range, with a near plane at 0.1% of range. A spotlight also uses its rotation and outer half angle. Resolution defaults to 1024 × 1024 per view. Point lights and spotlights with an outer half angle of at least 85° use six views each. Other lights use one. Lower resolution or disable shadows on fill lights to reduce GPU memory use.</p>
+<p>Each scene caches its depth layers across frames and windows. Moving a light refreshes its affected views. Moving a caster, changing the caster set, resizing the maps or changing the layer count can refresh all views. Moving only the camera or a receiver, changing light color, adjusting a positive strength, or editing bias or filtering reuses cached depth.</p>
+<p><code>Renderer.setShadowBounds</code> preserves omitted fields. Its resolution applies to every light. For immediate draws, call <code>Renderer.prepareShadows</code> in <code>Update</code> after editing transforms. It applies to subsequent immediate draws in that update. Supply the caster mesh IDs, including any receivers that should also cast.</p>
+<pre><code class="language-lua">Renderer.prepareShadows({cubeMesh})
+Renderer.draw(floorMesh)
+Renderer.draw(cubeMesh)
+</code></pre>
+<p>The existing <code>Renderer.prepareDirectionalShadow(sunId, options, casters)</code> selects one directional light for immediate draws. Pass <code>minimum</code>, <code>maximum</code> and optional <code>resolution</code> in the options table. DrawBuffer registrations and immediate caster lists are independent.</p>
+<h3 id="lua-input">Lua Input</h3>
+<p>Use the case-sensitive <a href="https://github.com/CARCADM/Inlay/blob/HEAD/LuaDevelopment/Definitions/Inlay.lua">KeyCode names</a> as strings, including <code>"W"</code>, <code>"Digit1"</code>, <code>"Space"</code>, <code>"Left"</code> and <code>"MouseRight"</code>.</p>
+<ul>
+<li><code>Input.GetDown(key)</code> and <code>Input.GetUp(key)</code> report press and release edges this frame. <code>Input.GetPressed(key)</code> reports held state.</li>
+<li><code>local dx, dy = Input.GetMouseDelta()</code> reads relative motion. <code>Input.GetMouseScroll()</code> returns −1, 0 or 1.</li>
+<li><code>Input.capture(true)</code> hides the cursor and enables relative mouse motion. Pass <code>false</code> to release it.</li>
+<li><code>Input.close()</code> closes the selected window. Return from the callback after closing the main window.</li>
+</ul>
+<h3 id="lua-physics">Lua Physics</h3>
+<p>Bodies are plain tables. Queries read the current values and leave the tables unchanged. Set <code>shape</code> and any transform fields, plus <code>velocity</code> in units per second, <code>mass</code> (default 1, zero is static) and <code>restitution</code> (0 to 1, default 0).</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Local geometry</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"sphere"</code></td>
+<td><code>center</code> and <code>radius</code> (0.5)</td>
+</tr>
+<tr>
+<td><code>"aabb"</code></td>
+<td><code>min</code> and <code>max</code> default to opposite corners of the centered unit cube. Stays axis aligned.</td>
+</tr>
+<tr>
+<td><code>"obb"</code></td>
+<td><code>center</code> and <code>halfExtents</code> (0.5 per axis). Use <code>rotation</code> for orientation.</td>
+</tr>
+<tr>
+<td><code>"capsule"</code></td>
+<td><code>start</code> and <code>finish</code> are hemisphere centers. <code>radius</code> defaults to 0.5.</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>Physics.overlaps(a, b)</code> returns a boolean. <code>Physics.contact(a, b)</code> returns <code>nil</code> for separation or just the separation <code>normal</code> for the first body and <code>penetrationDepth</code>. <code>Physics.testCollision(a, b)</code> also computes <code>first</code> and <code>second</code> responses in argument order. It returns <code>nil</code> for separated bodies or a self query. Apply each body's correction and velocity change once if you want resolution.</p>
+<pre><code class="language-lua">local ball = {shape = &quot;sphere&quot;, position = {0, 0.9, 0}, velocity = {0, -1, 0}}
+local floor = {shape = &quot;aabb&quot;, mass = 0}
+local hit = Physics.testCollision(ball, floor)
+if hit then
+    for i = 1, 3 do
+        ball.position[i] = ball.position[i] + hit.first.positionCorrection[i]
+        ball.velocity[i] = ball.velocity[i] + hit.first.velocityChange[i]
+    end
+end
+</code></pre>
+<h4 id="scene-simulation">Scene simulation</h4>
+<p>Every Lua scene has one physics world. <a href="#gameobjects">GameObjects</a> synchronize poses automatically. The following example controls standalone bodies and meshes directly. The engine DLL contains the solver and the packager includes its license.</p>
+<pre><code class="language-lua">local scene = {}
+local cubeId, mesh
+
+function scene.Start()
+    Physics.addBody({shape=&quot;aabb&quot;, mass=0, scale={10,1,10}, position={0,-0.5,0}, restitution=0.6})
+    cubeId = Physics.addBody({
+        shape=&quot;obb&quot;, position={0,3,0}, restitution=0.6, friction=0.8,
+        lockRotationX=true, lockRotationZ=true, angularVelocity={0,5,0}
+    })
+    mesh = Renderer.create(&quot;cube&quot;)
+    Renderer.RegisterRenderable(mesh)
+end
+
+function scene.Update(dt)
+    if Input.GetDown(&quot;Space&quot;) then Physics.resetBody(cubeId, {0,3,0}) end
+    Physics.step(math.min(dt, 0.1))
+    local position, _, quaternion = Physics.bodyMotion(cubeId)
+    Renderer.updateTransform(mesh, {position=position, quaternion=quaternion})
+end
+</code></pre>
+<p>The world copies each body. Zero mass creates a static collider. Dynamic bodies use gravity of −9.81 scene units/s² along Y. Spheres, capsules and oriented boxes rotate freely by default. AABBs stay axis-aligned. Set <code>lockRotationX</code>, <code>lockRotationY</code> or <code>lockRotationZ</code> to true before adding a body to block spin about those world axes. Locks constrain angular velocity and collision impulses. Set all three to keep the initial orientation.</p>
+<p><code>angularVelocity</code> uses world radians per second, initially zero. <code>friction</code> defaults to 0.5 and accepts finite nonnegative values. Contacts use the geometric mean of both surfaces, so zero on either surface permits frictionless sliding. These settings apply to simulation. Standalone pair responses retain their linear, frictionless behavior.</p>
+<p>A gravity factor of zero lets the player fly. Restitution uses the lower value of each pair. Set it on both surfaces to get a bounce. Simulation requires positive radii and box dimensions. The standalone queries also accept zero dimensions.</p>
+<p>Step once per update with elapsed seconds in [0, 1]. Inlay subdivides the interval into steps of at most 1/120 second. The solver handles collision response automatically. Each world accepts up to 1024 bodies and reports an error if it runs out of body or contact capacity. IDs belong to one world and expire on removal. The textured cube tumbles freely. The orange crate slides and spins around Y with X and Z locked. Press <strong>Space</strong> to replay or <strong>G</strong> to toggle crate friction between 0.8 and 0 and restart the comparison.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Physics.addBody(options)</code></td>
+<td>Returns a scene-local ID. The optional <code>gravityFactor</code> field defaults to 1.</td>
+</tr>
+<tr>
+<td><code>Physics.bodyMotion(id)</code></td>
+<td>Returns position, linear velocity, quaternion (W, X, Y, Z) and angular velocity as four tables, in order.</td>
+</tr>
+<tr>
+<td><code>Physics.setAngularVelocity(id, vector)</code></td>
+<td>Sets a dynamic body’s world spin in radians per second, respecting locks.</td>
+</tr>
+<tr>
+<td><code>Physics.setFriction(id, coefficient)</code></td>
+<td>Updates a static or dynamic surface.</td>
+</tr>
+<tr>
+<td><code>Physics.setVelocity(id, velocity)</code></td>
+<td>Replaces a dynamic body's world velocity.</td>
+</tr>
+<tr>
+<td><code>Physics.resetBody(id, position, velocity)</code></td>
+<td>Teleports, restores initial orientation and clears spin. Omit velocity to start at rest.</td>
+</tr>
+<tr>
+<td><code>Physics.hadContact(a, b)</code></td>
+<td>Reads the last solver substep for two IDs. Sleeping pairs may leave the contact cache.</td>
+</tr>
+<tr>
+<td><code>Physics.removeBody(id)</code></td>
+<td>Releases the body and returns false for an unknown ID. Other lookups raise an error.</td>
+</tr>
+</tbody>
+</table></div>
+<p>AABBs accept per-axis scale. Use uniform scale for spheres, capsules and OBBs. Keep your own scale and orientation when updating a mesh position.</p></div>
+    </article></main>
+    <footer><span>Inlay Documentation</span><a href="https://github.com/CARCADM/Inlay/releases/latest">Releases ↗</a><a href="https://github.com/CARCADM/Inlay">Source ↗</a></footer>
+</body>
+</html>

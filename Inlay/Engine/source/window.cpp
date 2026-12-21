@@ -12,13 +12,46 @@
 #include <string>
 #include <vector>
 
-struct Window::State { SDL_Window* handle = nullptr; };
+namespace {
+bool linearOutput = false;
+}
+
+bool windowPresentation::linearColor() noexcept { return linearOutput; }
+
+struct Window::State {
+    SDL_Window* handle = nullptr;
+    bool backgroundPending = false;
+    std::unique_ptr<windowPresentation::FrameTarget> target;
+    bool frameOpen = false;
+    glm::ivec2 frameSize{0};
+
+    void bindFrame() const
+    {
+        linearOutput = frameOpen && target && target->linearColor();
+        if (frameOpen && target) {
+            target->bind();
+            glViewport(0, 0, frameSize.x, frameSize.y);
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            int width = 0, height = 0;
+            SDL_GetWindowSizeInPixels(handle, &width, &height);
+            glViewport(0, 0, width, height);
+        }
+    }
+};
 
 namespace {
 struct Runtime {
     SDL_GLContext context = nullptr;
     std::vector<Window*> windows;
+    bool* selectedBackground = nullptr;
+    void (*background)() = nullptr;
+    void (*releaseBackground)() = nullptr;
+    void (*releaseTextures)() = nullptr;
+    void (*releaseGeometry)() = nullptr;
     void (*beforeSwap)() = nullptr;
+    windowPresentation::PrepareTarget prepare = nullptr;
+    void (*resetPipeline)() = nullptr;
 };
 Runtime& runtime() { static Runtime state; return state; }
 
@@ -108,10 +141,16 @@ Window::Window(const char* title, int width, int height, WindowFlags flags)
 
 Window::~Window()
 {
+    state_->target.reset();
     EventBus::ReleaseWindow(id());
     auto& state = runtime();
     state.windows.erase(std::remove(state.windows.begin(), state.windows.end(), this), state.windows.end());
+    if (state.selectedBackground == &state_->backgroundPending) state.selectedBackground = nullptr;
     if (state.windows.empty()) {
+        if (state.resetPipeline) state.resetPipeline();
+        if (state.releaseBackground) state.releaseBackground();
+        if (state.releaseTextures) state.releaseTextures();
+        if (state.releaseGeometry) state.releaseGeometry();
         SDL_GL_DestroyContext(state.context);
         state.context = nullptr;
         EventBus::Reset();
@@ -119,7 +158,11 @@ Window::~Window()
     } else if (SDL_GL_GetCurrentWindow() == state_->handle) {
         // Keep the common context current for remaining meshes and windows,
         // even if the remaining window has been logically closed/hidden.
-        SDL_GL_MakeCurrent(state.windows.front()->state_->handle, state.context);
+        auto& remaining = *state.windows.front()->state_;
+        if (SDL_GL_MakeCurrent(remaining.handle, state.context)) {
+            state.selectedBackground = &remaining.backgroundPending;
+            remaining.bindFrame();
+        }
     }
     SDL_DestroyWindow(state_->handle);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -130,8 +173,8 @@ void Window::select()
     if (!open_) throw std::logic_error("Cannot select a closed Window");
     if (SDL_GL_GetCurrentWindow() != state_->handle || SDL_GL_GetCurrentContext() != runtime().context)
         require(SDL_GL_MakeCurrent(state_->handle, runtime().context), "Selecting window");
-    const auto size = pixelSize();
-    glViewport(0, 0, size.x, size.y);
+    runtime().selectedBackground = &state_->backgroundPending;
+    state_->bindFrame();
 }
 
 WindowFlags Window::flags() const noexcept
@@ -191,16 +234,67 @@ bool Window::canDraw() const
 bool Window::beginFrame(const glm::vec4& clearColor)
 {
     if (!canDraw()) return false;
+    state_->frameOpen = false;
     select();
+    if (auto prepare = runtime().prepare) {
+        const auto size = pixelSize();
+        prepare(state_->target, size.x, size.y);
+        state_->frameSize = size;
+        state_->frameOpen = true;
+        if (state_->target) state_->bindFrame();
+    }
     clearFrame(clearColor);
+    state_->backgroundPending = true;
     return true;
 }
 
 void Window::present()
 {
     select();
-    if (auto draw = runtime().beforeSwap; draw && canDraw()) draw();
+    if (canDraw()) {
+        windowPresentation::drawBackgroundIfPending();
+        if (auto draw = runtime().beforeSwap) draw();
+        if (state_->frameOpen && state_->target) {
+            const auto size = pixelSize();
+            glViewport(0, 0, size.x, size.y);
+            state_->target->finish();
+        }
+    }
+    state_->frameOpen = false;
+    linearOutput = false;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     require(SDL_GL_SwapWindow(state_->handle), "Presenting window");
+}
+
+void windowPresentation::setGeometryCleanup(void (*release)()) noexcept
+{
+    runtime().releaseGeometry = release;
+}
+
+void windowPresentation::setTextureCleanup(void (*release)()) noexcept
+{
+    runtime().releaseTextures = release;
+}
+
+void windowPresentation::setFramePipeline(PrepareTarget prepare, void (*reset)()) noexcept
+{
+    runtime().prepare = prepare;
+    runtime().resetPipeline = reset;
+}
+
+void windowPresentation::setBackground(void (*draw)(), void (*release)()) noexcept
+{
+    runtime().background = draw;
+    runtime().releaseBackground = release;
+}
+
+void windowPresentation::drawBackgroundIfPending()
+{
+    auto& state = runtime();
+    if (!state.selectedBackground || !*state.selectedBackground) return;
+    // Consume before drawing because the background can use the ordinary mesh path.
+    *state.selectedBackground = false;
+    if (state.background) state.background();
 }
 
 void windowPresentation::setBeforeSwap(void (*draw)()) noexcept

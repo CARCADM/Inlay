@@ -255,6 +255,7 @@ function Shader.dispatch(path, values, groupsX, groupsY, groupsZ) end
 ---@field mipmap? "linear"|"nearest"|"disabled"
 
 ---@class InlayMeshOptions : InlayTransform, InlayMaterial
+---@field frustumCulling? boolean Allow frustum and optional Hi-Z tests. Defaults to true.
 ---@field width? number Rectangle width.
 ---@field height? number Rectangle height.
 ---@field side? number Cube or triangle side.
@@ -290,6 +291,68 @@ function Shader.dispatch(path, values, groupsX, groupsY, groupsZ) end
 ---@field direction? InlayVector3 World-space direction in which the light travels.
 ---@field color? InlayVector3
 ---@field ambient? InlayVector3
+
+---Manage mesh buffers and shared texture images across all windows.
+GPUResourceManager = {}
+
+---Set a hard texture limit in bytes. Zero disables the limit. Trim before reducing below usage.
+---@param bytes integer
+function GPUResourceManager.setBudget(bytes) end
+
+---@return integer bytes Zero for unlimited.
+function GPUResourceManager.budget() end
+
+---@return integer bytes Resident RGBA8 payload including all mip levels and cube faces.
+function GPUResourceManager.usage() end
+
+---@return integer images Unique resident texture count.
+function GPUResourceManager.residentCount() end
+
+---Manually unload the least recently used images down to this byte count.
+---@param bytes integer
+---@return integer bytesReleased
+function GPUResourceManager.trimTo(bytes) end
+
+---Set the vertex and index byte limit. Zero means unlimited.
+---@param bytes integer
+function GPUResourceManager.setGeometryBudget(bytes) end
+
+---@return integer bytes
+function GPUResourceManager.geometryBudget() end
+
+---@return integer bytes Resident vertices and indices.
+function GPUResourceManager.geometryUsage() end
+
+---@return integer meshes
+function GPUResourceManager.geometryCount() end
+
+---Explicitly unload least recently used geometry down to a byte target.
+---@param bytes integer
+---@return integer bytesReleased
+function GPUResourceManager.trimGeometryTo(bytes) end
+
+---Upload the assigned image or mesh now. Empty slots and failed uploads raise errors.
+---@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
+function GPUResourceManager.load(id, slot) end
+
+---Release an image or mesh until the next load or draw.
+---@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
+---@return boolean released
+function GPUResourceManager.unload(id, slot) end
+
+---Inspect residency without requesting an upload.
+---@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
+---@return boolean resident
+function GPUResourceManager.isResident(id, slot) end
+
+---Read the last uploaded size, even when unloaded.
+---@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
+---@return integer bytes
+function GPUResourceManager.sizeBytes(id, slot) end
 
 Renderer = {}
 
@@ -411,9 +474,25 @@ function Renderer.camera(options) end
 ---@return InlayVector3
 function Renderer.rotate(vector, angles) end
 
+---@class InlaySkybox
+---@field cubemap? InlayCubemap Required on first use.
+---@field tint? InlayVector3 Nonnegative RGB multiplier.
+---@field intensity? number Nonnegative brightness, default 1.
+---@field yaw? number Rotation about world Y in degrees.
+---@field enabled? boolean Hide without releasing the image.
+
+---Update the shared perspective background before drawing. False clears it.
+---@param settings InlaySkybox|false
+function Renderer.setSkybox(settings) end
+
 ---Set the next clear color.
 ---@param rgb InlayVector3
 function Renderer.background(rgb) end
+
+---Disable camera culling for shaders that displace geometry beyond its bounds.
+---@param id integer Renderer or GameObject ID.
+---@param enabled boolean
+function Renderer.setFrustumCulling(id, enabled) end
 
 ---Toggle backface culling for all meshes, including one-sided panels.
 ---@param enabled boolean
@@ -447,6 +526,52 @@ function Renderer.removeLight(id) end
 ---@field rasterMode? "fill"|"wireframe"
 
 Core = {}
+
+---@class InlayHDR
+---@field enabled? boolean Use scene-linear rendering and the requested exposure.
+---@field exposure? number Positive linear multiplier, default 1.
+
+---@class InlayBloom
+---@field enabled? boolean Enable highlight glow.
+---@field threshold? number Nonnegative scene luminance cutoff, default 1.
+---@field intensity? number Nonnegative additive strength, default 0.15.
+---@field radius? number Blur spacing in (0, 4], default 1.
+
+---Update only supplied fields for subsequent frames.
+---@param settings InlayHDR
+function Core.setHDR(settings) end
+
+---@return InlayHDR
+function Core.hdr() end
+
+---Update only supplied fields for subsequent frames.
+---@param settings InlayBloom
+function Core.setBloom(settings) end
+
+---@return InlayBloom
+function Core.bloom() end
+
+---Request supported scene samples at the next frame start. Zero disables MSAA.
+---@param samples 0|2|4|8
+function Core.setMSAA(samples) end
+
+---@return integer
+function Core.msaa() end
+
+---Enable Hi-Z from the next frame. Draw immediate opaque occluders first.
+---@param enabled boolean
+function Core.setOcclusionCulling(enabled) end
+
+---Requested Hi-Z setting. Off by default.
+---@return boolean
+function Core.occlusionCulling() end
+
+---Adjust resolved RGB at the next frame start. Positive, 1 is neutral.
+---@param gamma number
+function Core.setGamma(gamma) end
+
+---@return number
+function Core.gamma() end
 
 ---Read a snapshot of shared graphics settings.
 ---@return InlayGraphics

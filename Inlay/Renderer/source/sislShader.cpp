@@ -24,7 +24,7 @@ std::string uniformName(const sisl::Binding& binding)
         "normalScale", "emissiveColor", "emissiveStrength"
     };
     static const std::unordered_set<std::string> sceneFields{
-        "model", "viewProjection", "normalMatrix", "uvOffset", "uvScale",
+        "linearOutput", "model", "viewProjection", "normalMatrix", "uvOffset", "uvScale",
         "cameraPosition", "lightDirection", "lightColor", "lightAmbientColor", "sceneAmbientColor",
         "sceneLightCount", "receiveShadows", "shadowLightIndex", "shadowViewProjection",
         "hasTexture2D", "hasCubemap", "hasNormalMap", "hasMetallicMap", "hasRoughnessMap",
@@ -166,11 +166,13 @@ SislShader compileSislShader(const std::string& filename, const std::string& ver
         for (const auto* stage : {&program.vertex, &program.fragment}) {
             for (const auto& binding : stage->bindings) {
                 if (binding.kind == sisl::BindingKind::Uniform) {
-                    shader.aliases.emplace(binding.generatedName, uniformName(binding));
+                    const bool output = filename == "Display pass" || filename == "Bloom pass";
+                    shader.aliases.emplace(binding.generatedName, output ? binding.name : uniformName(binding));
                 } else if (binding.kind == sisl::BindingKind::Storage) {
                     mapStorage(binding, shader);
                 } else if (binding.kind == sisl::BindingKind::CombinedSampler) {
-                    const auto slot = textureName(binding);
+                    const auto slot = filename == "Display pass" && binding.name == "bloomTexture"
+                        ? binding.name : textureName(binding);
                     if (!textures.insert(slot).second) {
                         throw std::invalid_argument("The engine supports one sampler per material slot: " + slot);
                     }

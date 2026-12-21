@@ -51,6 +51,7 @@ void validateUniforms(GLuint program, const std::string& label,
                       GLint& legacyLimit, const std::unordered_map<std::string, std::string>& aliases)
 {
     static const std::unordered_map<std::string, GLenum> expected = {
+        {"linearOutput", GL_BOOL},
         {"model", GL_FLOAT_MAT4}, {"viewProjection", GL_FLOAT_MAT4}, {"normalMatrix", GL_FLOAT_MAT3},
         {"cameraPosition", GL_FLOAT_VEC3}, {"lightDirection", GL_FLOAT_VEC3},
         {"lightColor", GL_FLOAT_VEC3}, {"lightAmbientColor", GL_FLOAT_VEC3},

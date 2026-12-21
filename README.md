@@ -1,6 +1,6 @@
 # Inlay
 
-Inlay is a lightweight game engine shipped as a C++17 shared library for windowing, input, rendering, collision queries and physics simulation. Lua is the primary language for authoring scenes. A separate launcher embeds Lua and calls the same public library used by native C++ applications. The prebuilt kits have separate guides for [Lua](LuaDevelopment/api.md) and [C++](CDevelopment/api.md).
+Inlay is a lightweight game engine shipped as a C++17 shared library for windowing, input, rendering, collision queries and physics simulation. Lua is the primary language for authoring scenes. A separate launcher embeds Lua and calls the same public library used by native C++ applications. The [documentation website](Documentation/index.html) covers setup and API references for both runtimes. The prebuilt kits also include standalone guides for [Lua](LuaDevelopment/api.md) and [C++](CDevelopment/api.md).
 
 ## License
 
@@ -9,6 +9,10 @@ The first-party engine source in `Inlay/` is licensed under the **Mozilla Public
 > This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 This notice applies to the first-party engine source, with the exceptions described above.
+
+## AI transparency statement
+
+Inlay was develop with significant AI assistiance. Much of the code review, management, and marketing are strictly human made. However, much of the source code was initially written entirely by or through the help of AI.
 
 ## Source layout
 
@@ -26,6 +30,16 @@ This notice applies to the first-party engine source, with the exceptions descri
 Each module owns its source and headers. Renderer uses Engine for shared functionality and types. Physics uses the shared math types and is independent of rendering. SDL and OpenGL stay behind the library interfaces. The launcher links the installed SDK and builds Lua and luac from the same vendored Lua sources. Renderer behavior and scene assets are exercised by the two playgrounds in the development workspace.
 
 Follow the [architecture contract](Inlay/architecture.md) for source changes. The renderer requires **OpenGL 4.3 core**. The vendored GLAD loader targets that version. Native clients must rebuild against the matching SDK when the public material or scene layout changes.
+
+## Frame output
+
+With Hi-Z, MSAA, HDR, bloom or output gamma enabled, each window owns a scene framebuffer sized in drawable pixels. The renderer allocates RGBA16F color and 24-bit depth attachments and replaces them on resize or sample-count changes. The sky, immediate draws and buffered meshes share this target. Multisampled frames resolve into single-sample color and depth textures before the fullscreen SiSL display pass. The default settings bypass these allocations. [Framebuffer implementation](Inlay/Renderer/source/framebuffer.cpp)
+
+HDR and bloom opt into scene-linear rendering. After MSAA resolve, bloom extracts luminance above the threshold and blurs highlights horizontally and vertically through two half-resolution RGBA16F targets. The display pass adds the glow, applies exposure, maps the result with Reinhard, encodes sRGB and adjusts gamma. This produces SDR output from HDR scene values. [C++ controls](CDevelopment/api.md#hdr-and-bloom) · [Lua controls](LuaDevelopment/api.md#hdr-and-bloom)
+
+## Skyboxes
+
+Both playgrounds load the six dusk faces in `project/assets/sky/`. The renderer draws a shared cubemap with the unlit SiSL shader before the first mesh or at presentation for an empty frame. It uses the active perspective camera’s rotation, temporarily disables depth and culling, and restores the previous graphics settings. See the [C++ skybox API](CDevelopment/api.md#skybox) and [Lua skybox API](LuaDevelopment/api.md#skybox).
 
 ## Test the local scenes
 
@@ -123,11 +137,25 @@ Renderer owns a static draw buffer of borrowed meshes. A private Engine callback
 
 ### Geometry and visibility
 
+The renderer stores local bounds during mesh construction. It uses the rows of the combined projection, view and model matrix to test the box against the six clip planes before transparency sorting and GPU uploads. The test includes rotation and nonuniform or mirrored scale. Intersecting bounds stay in the draw list, including meshes partly behind the near plane.
+
+Optional [Hi-Z occlusion culling](Inlay/Renderer/source/occlusion.cpp) uses each window’s current scene depth after frustum testing. The buffer sorts opaque 3D draws front to back and reads cached alpha metadata so sorting cannot reload an image. Immediate draws use submission order. When a later box might be hidden, an OpenGL compute shader reduces the affected depth region to the farthest sample in each 4×4 pixel tile, including all MSAA samples. The CPU reads those tiles and updates a pyramid of 2×2 maxima. It checks the nearest projected box depth against the covered tiles before requesting mesh buffers or material textures. Ambiguous bounds stay visible.
+
+Depth only gets nearer during the frame, so a proven occlusion stays valid as more draws arrive. Clearing the window invalidates the hierarchy. This avoids stale results when a wall or camera moves. The readback can stall the CPU, so the feature defaults to off. [C++ controls](CDevelopment/api.md#hi-z-occlusion-culling) · [Lua controls](LuaDevelopment/api.md#hi-z-occlusion-culling)
+
+Automatic shadow preparation requires a receiver inside the camera frustum. It considers the full set of registered casters, tests each dirty light view separately and requests geometry only for intersecting casters. Opaque depth draws use cached alpha metadata. Cutouts can reload the mask. [C++ culling](CDevelopment/api.md#frustum-culling) · [Lua culling](LuaDevelopment/api.md#frustum-culling)
+
 The mesh constructor validates triangle indices and uploads interleaved position, normal and UV data at attribute locations 0, 1 and 2. Missing normals come from accumulated triangle cross products. Missing UVs come from the XY bounds for 2D or the two widest axes for 3D. Primitive factories supply UVs directly and duplicate vertices across hard edges and UV seams.
 
-`Mesh::face` builds a fan from ordered corners. List corners counterclockwise as viewed from outside so the face normal and default winding agree. The triangle and rectangle each have one side facing +Z. Both use the same rasterizer state as 3D meshes. Culling depends on projected vertex order, independent of UVs, normals and the choice of lighting shader.
+`Mesh::face` builds a fan from ordered corners. List corners counterclockwise as viewed from outside so the face normal and default winding agree. The triangle and rectangle each have one side facing +Z. Both use the same rasterizer state as 3D meshes. Backface culling depends on projected vertex order, independent of UVs, normals and the choice of lighting shader.
 
 The model matrix applies scale, rotation and translation in that order. A viewer contributes `projection * inverse(viewer.transform.matrix())`. Shaders using `normalMatrix` receive the inverse transpose of the model's linear part. A singular scale cannot supply this matrix.
+
+### Mesh residency
+
+Each renderer retains packed vertices and indices in CPU memory. Its GPU allocation owns the vertex array and both buffers. A move transfers the allocation and its place in the usage list. Manual unloading frees all three GPU objects. A later draw rebuilds the buffers and attributes from the retained copy. Shadow snapshots compare stable geometry IDs, so cached depth can be reused without uploading geometry until a redraw is necessary.
+
+The resource manager tracks resident mesh bytes separately from texture bytes. Both budgets default to unlimited. Eviction occurs on explicit unload or trim requests, and resource destruction releases any remaining allocations. [C++ geometry API](CDevelopment/api.md#gpu-geometry-residency) · [Lua geometry API](LuaDevelopment/api.md#gpu-geometry-residency)
 
 ### Surface and shader state
 
@@ -141,7 +169,7 @@ The versioned binary includes a SHA-256 checksum, a source and driver fingerprin
 
 [Shader](Inlay/Renderer/header/shader.hpp) is the managed program type. [shader.cpp](Inlay/Renderer/source/shader.cpp) parses a vertex and fragment pair with optional triangle-input geometry, or a single compute stage. It preserves stage line numbers and checks active graphics uniforms against expected types. A `ShaderCompiler` caches programs by resolved path. `Shader::reload()` and Lua’s `Shader.reload(path)` validate a temporary replacement, swap the program and reflection data into shared state and invalidate cached uniform locations. A failed reload leaves the current program usable. Built-ins use weak references so unused programs can expire. Materials select graphics programs independently. Dispatch binds a temporary float buffer at index 1, issues the compute groups and waits for readback. Keep dispatch outside hot loops when possible.
 
-The built-in 3D path uses a metallic-roughness Cook–Torrance model, GGX, Smith visibility and Schlick Fresnel. It supports base color, tangent-space normals, metallic, roughness, occlusion and emission maps. Shading and point/spot distance falloff operate in linear space. Reinhard tone mapping and sRGB encoding finish each lit draw. Ambient light is an approximation. The built-in 2D shader stays unlit. Update uniform validation, binding code, Lua definitions and both API guides when adding material fields.
+The built-in 3D path uses a metallic-roughness Cook–Torrance model, GGX, Smith visibility and Schlick Fresnel. It supports base color, tangent-space normals, metallic, roughness, occlusion and emission maps. Shading and point/spot distance falloff operate in linear space. With HDR and bloom disabled, Reinhard tone mapping and sRGB encoding finish each lit draw. Ambient light is an approximation. The built-in 2D shader stays unlit. Update uniform validation, binding code, Lua definitions and both API guides when adding material fields.
 
 [renderer.cpp](Inlay/Renderer/source/renderer.cpp) packs a scene once per buffered presentation. Immediate draws recheck mutable light values. Each scene caches its previous records and storage buffer. An unchanged byte sequence skips the upload. Keep `LightRecord` aligned with the std430 `SceneLights` layout in the [shader contract](CDevelopment/api.md#shader-contract). The adapter checks the SiSL field names, types, order and stride, then uses the reflected block identifier to bind the scene on both new links and cache hits. Binding 0 holds one 144-byte record per light. `sceneLightCount` controls iteration, including empty and fallback draws. The hardware block size limits scene capacity. GLSL 330 assets using the original uniform arrays receive their bounded subset.
 
@@ -149,7 +177,9 @@ Shadow metadata travels in the same records. The separate `shadowLayerBudget` de
 
 `Texture::load2D` decodes RGBA pixels, reverses rows to match bottom-left UVs, uploads level zero and generates the mip chain. Cubemaps preserve native face orientation. Decoded memory is released after upload. Materials own sampling choices and image references. Each texture binding selects wrap modes, minification and magnification filters, and a mipmap filter. The shader transforms UVs by the mesh's offset and scale to select a region of a shared image. Renderers own the UV region, so two objects can use different parts of one image.
 
-Textures share storage through a weak cache keyed by the resolved asset path or six ordered face paths. Sampler objects are keyed by wrap and filter settings so the same image can use different settings on multiple units in one draw. Scoped bindings restore the previous textures and samplers.
+Textures share storage through a weak cache keyed by the resolved asset path or six ordered face paths. `GPUResourceManager` tracks the RGBA8 payload of all resident file-backed textures, including mip levels. It checks the byte budget before upload. Manual unloading releases the image and samplers while keeping the paths and metadata. The next request rebuilds the shared allocation. Explicit `trimTo` calls use least-recently-used order. Shadow masks track unload revisions so a reloaded cutout can change cached depth. [C++ API](CDevelopment/api.md#gpu-texture-residency) · [Lua API](LuaDevelopment/api.md#gpu-texture-residency)
+
+Sampler objects are keyed by wrap and filter settings so the same image can use different settings on multiple units in one draw. Scoped bindings restore the previous textures and samplers.
 
 With `alphaCutoff` at zero, translucent base textures or opacity below one enable straight-alpha blending and temporarily suspend depth writes. With a positive cutoff, the built-in surface and shadow shaders discard pixels below the combined alpha threshold and retain opaque depth for the rest. The shadow cache compares cutoff, opacity, UV region, images and sampling state for cutouts.
 

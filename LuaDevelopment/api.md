@@ -250,6 +250,157 @@ Material fields include `color`, `ambient`, `diffuse`, `specular`, `shininess`, 
 
 `Core.graphicsSettings()` returns a snapshot. `Core.setGraphicsSettings({rasterMode = "wireframe"})` changes only the specified fields. Other options include `"fill"`, `frontFace` (`"ccw"` or `"cw"`), `depthComparison` (`"less"` or `"lessEqual"`), and the booleans `depthTest`, `depthWrite` and `backfaceCulling`. These affect every window. Disabling depth or reversing face winding can hide objects or make draw order visible. `Core.resetGraphicsSettings()` restores defaults.
 
+#### Frustum culling
+
+Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
+
+Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.
+
+For shaders that displace vertices beyond the original bounds, pass `frustumCulling = false` in the mesh options or call `Renderer.setFrustumCulling(id, false)`. Use a renderer or GameObject ID. Pass `true` to restore camera culling. `Renderer.culling` controls triangle back faces separately.
+
+#### Hi-Z occlusion culling
+
+Enable hierarchical depth testing in `Start()`. The setting defaults to off. It applies to each window at its next frame start. Each window keeps its own depth.
+
+```lua
+Core.setOcclusionCulling(true)
+local enabled = Core.occlusionCulling()
+```
+
+Pass `false` to disable it. `Core.resetGraphicsSettings()` also turns it off. The getter reports the requested setting.
+
+- **Draw solid walls first** when drawing manually. Only depth already written this frame can hide later draws. With depth testing and writes enabled, the buffer sorts solid and cutout 3D meshes near to far. Blended meshes keep their far-to-near order and 2D meshes keep their slots.
+- **Hidden meshes stay registered.** The camera draw skips geometry and texture requests when depth covers the whole projected bounding box. Existing allocations stay resident until unloaded. A shadow redraw can still request geometry and a cutout mask. Other visible users of a shared texture can also load it.
+- **Visibility is conservative.** A gap, an uncovered MSAA sample, a near-plane intersection or a partly covered edge tile can keep the draw. Blended surfaces do not write depth. Disabling depth testing or using wireframe bypasses Hi-Z. Use `Renderer.setFrustumCulling(id, false)` for shaders that extend the mesh bounds or write custom depth. This disables both camera tests for that mesh.
+
+Profile with your scene. Reading reduced depth back from the GPU can outweigh the saved draws in open scenes. The scene framebuffer and Hi-Z storage are separate from the texture and geometry budgets.
+
+#### GPU geometry residency
+
+After opening a window, use `GPUResourceManager` on the main thread. A mesh starts resident. Hide it or stop drawing it before unloading if you want it to stay out of GPU memory.
+
+```lua
+local gpu = GPUResourceManager
+gpu.setGeometryBudget(64 * 1024 * 1024)
+local wall = GameObject.create("cube")
+GameObject.setVisible(wall, false)
+gpu.unload(wall, "geometry")
+
+-- Later, preload before showing it or let the next draw upload it.
+gpu.load(wall, "geometry")
+GameObject.setVisible(wall, true)
+```
+
+Pass a renderer or GameObject ID and `"geometry"` to `load`, `unload`, `isResident` or `sizeBytes`. Omitting the slot selects the base texture. Use `pcall(gpu.load, wall, "geometry")` to handle a failed upload before presentation.
+
+Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.
+
+| Operation | Behavior |
+| --- | --- |
+| `geometryUsage()` | Resident vertex and index bytes across windows, including the skybox cube when present. |
+| `geometryCount()` | Number of resident meshes. |
+| `setGeometryBudget(bytes)`, `geometryBudget()` | Set or read the independent geometry limit. Zero means unlimited and is the default. |
+| `trimGeometryTo(bytes)` | Explicitly release least recently used meshes until usage fits. Returns bytes freed. Zero releases all managed geometry. |
+
+A positive limit below current usage raises an error. An upload exceeding the limit also raises an error. Unload other geometry or increase the budget before retrying. Texture controls and accounting are independent.
+
+#### GPU texture residency
+
+Call `GPUResourceManager` on the main thread after creating a window. The budget applies across all windows. A texture shared by several materials has one allocation. Unloading any copy releases the GPU image and its samplers for all copies. Hiding an object alone keeps its textures resident.
+
+```lua
+local gpu = GPUResourceManager
+gpu.setBudget(256 * 1024 * 1024) -- 256 MiB
+local wall = GameObject.create("cube", {texture = "textures/brick.png"})
+GameObject.setVisible(wall, false)
+gpu.unload(wall)
+
+-- Later, preload before showing it to avoid a synchronous load during drawing.
+gpu.load(wall)
+GameObject.setVisible(wall, true)
+```
+
+Use a GameObject or renderer ID for `load`, `unload`, `isResident` and `sizeBytes`. The optional second argument defaults to `"texture"` and accepts every material slot, including `"normalMap"` and `"cubemap"`. Use `gpu.unload("skybox")` for the global sky. Use `pcall(gpu.load, wall)` to catch errors before the automatic draw at presentation.
+
+| Operation | Behavior |
+| --- | --- |
+| `setBudget(bytes)`, `budget()` | Set or read the hard texture limit. Zero means unlimited and is the default. A positive limit below current usage is rejected. |
+| `usage()`, `residentCount()` | Estimated resident bytes and unique image count. One cubemap counts as one image. |
+| `sizeBytes`, `isResident` | Inspect the last successful upload size and current residency without loading. Empty slots return zero and false. |
+| `unload` | Release storage. Returns true if the image was resident. |
+| `load` | Make the image resident now. Empty slots raise an error. |
+| `trimTo(bytes)` | Explicitly unload least recently used images until usage fits. Returns bytes released. Zero unloads all managed textures. |
+
+The manager counts four bytes per RGBA8 texel across every mip and cube face. Driver overhead, framebuffers, shadow maps, buffers and shaders are outside this budget. A request that exceeds the budget raises an error. Choose images to unload, call `trimTo`, or raise the budget before retrying. Trimming can include visible images. Their next use requests them again.
+
+Each live handle retains its original resolved paths. Loading the same paths or drawing a surface that needs the image reloads it synchronously, including during shadow rendering. Keep the source files available. Failed uploads preserve the handle for retry. Dropping the last reference releases the image. Destroying the last window releases all remaining GPU images and resets the limit.
+
+#### HDR and bloom
+
+```lua
+-- In Start
+Core.setHDR({enabled = true, exposure = 1.2})
+Core.setBloom({enabled = true, threshold = 1, intensity = 0.2, radius = 1})
+
+-- During Update, change only the supplied fields.
+Core.setBloom({intensity = 0.35})
+Core.setHDR({exposure = 0.9})
+```
+
+Read a copy with `Core.hdr()` or `Core.bloom()`. Pass `{enabled = false}` to the corresponding setter to disable an effect.
+
+Both effects default to off. Each window captures the shared settings at frame start. Resetting graphics settings restores the defaults. Invalid values raise an error and preserve the previous settings.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| HDR exposure | 1 | Positive linear multiplier. Doubling adds one stop. |
+| Bloom threshold | 1 | Nonnegative luminance cutoff before exposure. Only the excess contributes. |
+| Bloom intensity | 0.15 | Nonnegative multiplier for the blurred highlights. |
+| Bloom radius | 1 | Sample spacing in half-resolution pixels, greater than 0 and at most 4. |
+
+Either effect enables scene-linear rendering in RGBA16F. Bloom on its own uses exposure 1. The engine resolves MSAA, adds bloom, applies exposure and Reinhard tone mapping, encodes to sRGB, then applies the optional gamma adjustment. The final image targets an SDR display. For a visible glow, try a white emissive material with strength 5 against a dark background.
+
+Clear colors and custom shader RGB outputs are linear in this mode. Built-in shaders decode sRGB base images and skyboxes. Custom shaders can declare `uniform bool linearOutput;` and return linear values when true, including values above 1. Leave display encoding to the final pass in that case.
+
+#### MSAA and output gamma
+
+```lua
+-- In Start, keep the default if the GPU declines 4x.
+local supported = pcall(Core.setMSAA, 4)
+Core.setGamma(1.1)
+-- Use Core.setMSAA(0) and Core.setGamma(1) to restore neutral output.
+```
+
+Settings apply across windows at the start of each frame. Changes during a frame take effect on the next one. Read the requested values with `Core.msaa()` and `Core.gamma()`. These controls are separate from the raster settings snapshot. `Core.resetGraphicsSettings()` resets both groups.
+
+MSAA accepts 0 (default, off), 2, 4 or 8 samples per pixel. Unsupported counts raise an error and preserve the current setting. Higher sample counts increase GPU memory use and bandwidth. MSAA smooths geometry edges before the display pass.
+
+Gamma is a positive, finite adjustment to the completed image. The default 1 preserves existing colors. Values above 1 brighten midtones and values below 1 darken them. The display pass computes `pow(max(rgb, 0), 1 / gamma)` and preserves alpha. Built-in PBR shading already applies sRGB encoding, so start near 1.
+
+#### Skybox
+
+Call `Renderer.setSkybox` in `Start` with a cubemap. Subsequent calls update just the supplied fields. Set the view with `Renderer.camera` during `Update`.
+
+```lua
+Renderer.setSkybox({
+    cubemap = {
+        positiveX = "sky/px.png", negativeX = "sky/nx.png",
+        positiveY = "sky/py.png", negativeY = "sky/ny.png",
+        positiveZ = "sky/pz.png", negativeZ = "sky/nz.png"
+    },
+    intensity = 0.85
+})
+
+-- Later, rotate and tint the existing sky.
+Renderer.setSkybox({yaw = 45, tint = {0.9, 0.95, 1}})
+```
+
+Use `Renderer.setSkybox({enabled = false})` to hide the sky and `Renderer.setSkybox({enabled = true})` to show it again. Use `Renderer.setSkybox(false)` to release it and reveal the `Renderer.background` color.
+
+Inlay shares one unlit skybox across windows. Load six equally sized square images under `assets/` in the existing cubemap orientation. Set a perspective camera before the first draw. The sky follows camera rotation and field of view, ignores translation, and leaves depth, lighting and shadows alone. Orthographic views and windows without an active viewer use the clear color.
+
+The sky draws once per cleared frame, before the first immediate or buffered mesh, including frames with no meshes. Changes after the first draw take effect on the next frame. Tint defaults to white, intensity to 1, yaw to 0 degrees about world Y, and enabled to true. Tint and intensity are nonnegative multipliers. Closing the last window releases the global skybox.
+
 #### Physically based materials
 
 The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX microfacets, Smith masking and Schlick Fresnel. Point and spot lights use inverse-square attenuation with a smooth cutoff at their range. Revisit brightness values from older scenes. Lighting uses linear RGB, followed by Reinhard tone mapping and sRGB output. The unlit 2D shader still multiplies the image by the tint.
@@ -265,7 +416,7 @@ The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX 
 | `metallicMap`, `roughnessMap`, `occlusionMap` | Empty | Red channel of each linear image multiplies its matching scalar |
 | `emissiveMap` | Empty | sRGB image multiplied by emission color and strength |
 
-Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Environment reflections, indirect bounces and bloom are outside this model.
+Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Bloom runs on the completed scene. Environment reflections and indirect bounces are outside this model.
 
 ```lua
 local ball = GameObject.create("cube", {color = {1, 0.52, 0.18}, metallic = 1, roughness = 0.24})

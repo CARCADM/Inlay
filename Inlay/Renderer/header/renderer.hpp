@@ -50,6 +50,18 @@ public:
     ENGINE_API glm::mat4 viewProjectionMatrix() const;
 };
 
+/** @brief Persistent unlit background shared by all windows. Use a perspective Viewer. */
+struct Skybox {
+    /** @brief Six faces from Texture::loadCubemap, shared until cleared or the final window closes. */
+    Texture cubemap;
+    /** @brief Nonnegative RGB multiplier and brightness, both default to neutral. */
+    glm::vec3 tint{1.0f};
+    float intensity = 1.0f;
+    /** @brief Right-handed rotation about world Y, in degrees. */
+    float yaw = 0.0f;
+    bool enabled = true;
+};
+
 /** @brief Choose the default material/shader for a custom mesh. */
 enum class RenderType { TwoD, ThreeD };
 
@@ -145,7 +157,8 @@ private:
 /** @brief Shared shadow preparation for directional, point and spot lights. */
 using SceneShadows = DirectionalShadowMap;
 
-/** @brief Own an indexed triangle mesh and its material. Requires a current OpenGL 4.3 context; destroy before the last Window. */
+/** @brief Own an indexed triangle mesh and its material. CPU geometry is retained for automatic
+ *  reupload after unloading. A draw can throw if the geometry budget cannot accommodate it. Requires a current OpenGL 4.3 context; destroy before the last Window. */
 class Renderer {
 public:
     /** @brief Upload indexed triangles. Optional normals and UVs must match the point count. Omitted attributes are generated. */
@@ -201,12 +214,23 @@ public:
     UVRegion uvRegion;
     /** @brief Persistent surface and managed shader; copy/replace to switch materials. */
     Material material;
+
+    /** @brief Replace the global sky on the main thread before the first draw. Requires a live window. */
+    static ENGINE_API void setSkybox(const Skybox& sky);
+    /** @brief Copy current settings. Release the shared texture before destroying the last window. */
+    static ENGINE_API Skybox skybox();
+    /** @brief Release the global sky and return to the window clear color. */
+    static ENGINE_API void clearSkybox() noexcept;
     /** @brief Per-object directional fallback for draws without a SceneLighting argument. */
     Lighting lighting;
     /** @brief Restore the default material and shader, clearing all image slots. Mesh UVs are preserved. */
     ENGINE_API void resetMaterial();
     /** @brief Return the dimensional default chosen when this mesh was created. */
     RenderType renderType() const noexcept { return type_; }
+
+    /** @brief Allow camera frustum and optional Hi-Z tests (default). Disable for shaders that
+     *  extend mesh bounds or override fragment depth. Shadows test their own light views. */
+    ENGINE_API void setFrustumCulling(bool enabled);
 
     // One immediate indexed-triangle draw, for this frame only.
     // No-argument drawing uses the active Viewer, or identity if none is active.
@@ -241,17 +265,18 @@ public:
 private:
     friend class DirectionalShadowMap;
     static void drawRegistered();
-    bool usesBlending() const;
-    bool castsShadow() const noexcept;
+    bool visibleIn(const glm::mat4& viewProjection) const;
+    bool usesBlending(bool refresh = true) const;
+    bool castsShadow() const;
     void drawWithLighting(const SceneLighting* scene, const glm::mat4& viewProjection,
                           const glm::vec3& cameraPosition, const DirectionalShadowMap* shadows = nullptr,
-                          bool lightsPrepared = false) const;
+                          bool buffered = false) const;
     static void prepareSceneLights(const SceneLighting& scene, const DirectionalShadowMap* shadows);
     void uploadSceneLighting(const Shader::State& shader, const SceneLighting* scene) const;
-    void release() noexcept;
-    unsigned int vao_ = 0, vbo_ = 0, ebo_ = 0;
+    friend class GPUResourceManager;
+    struct Geometry;
+    std::unique_ptr<Geometry> geometry_;
     RenderType type_ = RenderType::ThreeD;
     glm::vec3 localCenter_{0};
-    int indexCount_ = 0;
     std::uint64_t geometryId_ = 0;
 };

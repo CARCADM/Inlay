@@ -1,4 +1,6 @@
 #include "renderer.hpp"
+#include "core.hpp"
+#include "private/occlusion.hpp"
 #include "private/shaderState.hpp"
 #include "private/storageBuffer.hpp"
 #include "util.hpp"
@@ -9,6 +11,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <cmath>
 #include <limits>
+#include <list>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,6 +22,8 @@
 
 namespace {
 Viewer* activeViewer = nullptr;
+Skybox skySettings;
+std::unique_ptr<Renderer> skyMesh;
 std::uint64_t nextGeometryId = 1;
 
 // Mirrors SceneLight in the std430 block. Each member starts on a 16-byte boundary.
@@ -95,6 +100,168 @@ struct Mesh {
     }
     Renderer renderer(RenderType type = RenderType::ThreeD) const { return Renderer(points, indices, normals, type, texCoords); }
 };
+}
+
+// The heap allocation keeps the LRU entry stable when a Renderer moves into a GameObject.
+struct Renderer::Geometry {
+    struct Buffers {
+        GLuint vao = 0, vbo = 0, ebo = 0;
+
+        ~Buffers()
+        {
+            if (vao) glDeleteVertexArrays(1, &vao);
+            if (ebo) glDeleteBuffers(1, &ebo);
+            if (vbo) glDeleteBuffers(1, &vbo);
+        }
+    };
+
+    struct Pool {
+        std::uint64_t budget = 0;
+        std::uint64_t used = 0;
+        std::list<Geometry*> resident;
+    };
+
+    static Pool& pool()
+    {
+        static Pool state;
+        return state;
+    }
+
+    static void shutdown() noexcept
+    {
+        auto& state = pool();
+        while (!state.resident.empty()) state.resident.front()->release();
+        state.budget = 0;
+    }
+
+    std::vector<Vertex> vertices;
+    std::vector<unsigned int> indices;
+    glm::vec3 halfExtent{0};
+    bool frustumCulling = true;
+    std::unique_ptr<Buffers> buffers;
+    std::list<Geometry*>::iterator position;
+
+    ~Geometry() { release(); }
+
+    std::uint64_t bytes() const noexcept
+    {
+        return vertices.size() * sizeof(Vertex) + indices.size() * sizeof(unsigned int);
+    }
+
+    bool release() noexcept
+    {
+        if (!buffers) return false;
+        auto& state = pool();
+        state.resident.erase(position);
+        state.used -= bytes();
+        buffers.reset();
+        return true;
+    }
+
+    void ensureResident()
+    {
+        auto& state = pool();
+        if (buffers) {
+            state.resident.splice(state.resident.end(), state.resident, position);
+            return;
+        }
+        if (!glad_glGenBuffers || !glGetString(GL_VERSION))
+            throw std::logic_error("Create a Window before loading geometry");
+        if (state.budget && bytes() > state.budget - state.used) {
+            throw std::runtime_error("Geometry budget exceeded: need " + std::to_string(bytes()) +
+                " bytes, available " + std::to_string(state.budget - state.used) +
+                ". Unload meshes or raise the geometry budget.");
+        }
+
+        auto pending = std::make_unique<Buffers>();
+        glGenVertexArrays(1, &pending->vao);
+        glGenBuffers(1, &pending->vbo);
+        glGenBuffers(1, &pending->ebo);
+        if (!pending->vao || !pending->vbo || !pending->ebo)
+            throw std::runtime_error("Could not allocate mesh buffers");
+
+        GLint previousArray = 0, previousBuffer = 0;
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousArray);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
+        glBindVertexArray(pending->vao);
+        glBindBuffer(GL_ARRAY_BUFFER, pending->vbo);
+        const auto vertexBytes = vertices.size() * sizeof(Vertex);
+        glBufferData(GL_ARRAY_BUFFER, vertexBytes, vertices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, pending->ebo);
+        const auto indexBytes = indices.size() * sizeof(unsigned int);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexBytes, indices.data(), GL_STATIC_DRAW);
+
+        GLint uploadedVertices = 0, uploadedIndices = 0;
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &uploadedVertices);
+        glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &uploadedIndices);
+        const auto attribute = [](GLuint slot, GLint components, std::size_t offset) {
+            glVertexAttribPointer(slot, components, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                                  reinterpret_cast<void*>(offset));
+            glEnableVertexAttribArray(slot);
+        };
+        attribute(0, 3, offsetof(Vertex, position));
+        attribute(1, 3, offsetof(Vertex, normal));
+        attribute(2, 2, offsetof(Vertex, uv));
+        glBindVertexArray(previousArray);
+        glBindBuffer(GL_ARRAY_BUFFER, previousBuffer);
+        if (uploadedVertices != static_cast<GLint>(vertexBytes) || uploadedIndices != static_cast<GLint>(indexBytes))
+            throw std::runtime_error("Could not upload mesh vertices and indices");
+
+        position = state.resident.insert(state.resident.end(), this);
+        buffers = std::move(pending);
+        state.used += bytes();
+        windowPresentation::setGeometryCleanup(shutdown);
+    }
+
+    void draw() const
+    {
+        glBindVertexArray(buffers->vao);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
+    }
+};
+
+void GPUResourceManager::setGeometryBudget(std::uint64_t bytes)
+{
+    if (!glad_glGetString || !glGetString(GL_VERSION))
+        throw std::logic_error("Create a Window before setting the geometry budget");
+    auto& state = Renderer::Geometry::pool();
+    if (bytes && bytes < state.used)
+        throw std::invalid_argument("Geometry budget below current usage. Unload meshes or call trimGeometryTo first.");
+    state.budget = bytes;
+    windowPresentation::setGeometryCleanup(Renderer::Geometry::shutdown);
+}
+
+std::uint64_t GPUResourceManager::geometryBudget() noexcept { return Renderer::Geometry::pool().budget; }
+std::uint64_t GPUResourceManager::geometryUsage() noexcept { return Renderer::Geometry::pool().used; }
+std::uint64_t GPUResourceManager::geometryCount() noexcept { return Renderer::Geometry::pool().resident.size(); }
+
+std::uint64_t GPUResourceManager::sizeBytes(const Renderer& mesh) noexcept
+{
+    return mesh.geometry_ ? mesh.geometry_->bytes() : 0;
+}
+
+bool GPUResourceManager::isResident(const Renderer& mesh) noexcept
+{
+    return mesh.geometry_ && mesh.geometry_->buffers;
+}
+
+void GPUResourceManager::load(const Renderer& mesh)
+{
+    if (!mesh.geometry_) throw std::logic_error("Cannot load a moved-from Renderer");
+    mesh.geometry_->ensureResident();
+}
+
+bool GPUResourceManager::unload(const Renderer& mesh) noexcept
+{
+    return mesh.geometry_ && mesh.geometry_->release();
+}
+
+std::uint64_t GPUResourceManager::trimGeometryTo(std::uint64_t bytes)
+{
+    auto& state = Renderer::Geometry::pool();
+    const auto initial = state.used;
+    while (state.used > bytes) state.resident.front()->release();
+    return initial - state.used;
 }
 
 void Renderer::resetMaterial()
@@ -178,23 +345,11 @@ Renderer::Renderer(const glm::vec3* points, std::size_t pointCount,
 
     localCenter_ = low * 0.5f + high * 0.5f;
     resetMaterial();
-    indexCount_ = static_cast<int>(indexCount);
-    glGenVertexArrays(1, &vao_);
-    glGenBuffers(1, &vbo_);
-    glGenBuffers(1, &ebo_);
-    glBindVertexArray(vao_);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexCount * sizeof(unsigned int), indices, GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, position)));
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, normal)));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, uv)));
-    glEnableVertexAttribArray(2);
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    geometry_ = std::make_unique<Geometry>();
+    geometry_->halfExtent = glm::max(high - localCenter_, localCenter_ - low);
+    geometry_->vertices = std::move(vertices);
+    geometry_->indices.assign(indices, indices + indexCount);
+    geometry_->ensureResident();
     geometryId_ = nextGeometryId++;
 }
 
@@ -222,59 +377,94 @@ void Renderer::setDrawBufferScene(const SceneLighting* scene) noexcept
     drawBuffer().scene = scene;
 }
 
-bool Renderer::usesBlending() const
+namespace {
+// Project the local box onto each OpenGL clip plane. Keeping the test homogeneous
+// handles boxes crossing the eye plane and avoids perspective division.
+bool intersectsFrustum(const glm::mat4& clipFromLocal, const glm::vec3& center, const glm::vec3& halfExtent)
+{
+    const auto rows = glm::transpose(clipFromLocal);
+    const auto clipCenter = clipFromLocal * glm::vec4(center, 1.0f);
+    for (int axis = 0; axis < 3; ++axis) {
+        const float scale = std::abs(clipCenter.w) + std::abs(clipCenter[axis]);
+        const float tolerance = 8.0f * std::numeric_limits<float>::epsilon() * std::max(1.0f, scale);
+        for (float sign : {-1.0f, 1.0f}) {
+            const auto normal = glm::vec3(rows[3] + sign * rows[axis]);
+            const float radius = glm::dot(glm::abs(normal), halfExtent);
+            const float distance = clipCenter.w + sign * clipCenter[axis];
+            if (distance + radius < -tolerance) return false;
+        }
+    }
+    return true;
+}
+}
+
+void Renderer::setFrustumCulling(bool enabled)
+{
+    if (!geometry_) throw std::logic_error("Cannot configure a moved-from Renderer");
+    geometry_->frustumCulling = enabled;
+}
+
+bool Renderer::visibleIn(const glm::mat4& viewProjection) const
+{
+    if (!geometry_) throw std::logic_error("Cannot draw a moved-from Renderer");
+    return !geometry_->frustumCulling ||
+           intersectsFrustum(viewProjection * transform.matrix(), localCenter_, geometry_->halfExtent);
+}
+
+bool Renderer::usesBlending(bool refresh) const
 {
     if (material.alphaCutoff > 0) return false;
     if (material.opacity < 1) return true;
     const auto& shader = material.shader.state_;
-    return (material.texture2D.image.hasTransparency() && (!shader || shader->location("surfaceTexture") >= 0)) ||
-           (material.cubemap.image.hasTransparency() && (!shader || shader->location("surfaceCubemap") >= 0));
+    return ((!shader || shader->location("surfaceTexture") >= 0) && material.texture2D.image.hasTransparency(refresh)) ||
+           ((!shader || shader->location("surfaceCubemap") >= 0) && material.cubemap.image.hasTransparency(refresh));
 }
 
-bool Renderer::castsShadow() const noexcept
+bool Renderer::castsShadow() const
 {
     if (type_ != RenderType::ThreeD || !material.castShadows) return false;
     if (material.alphaCutoff > 0) return material.opacity >= material.alphaCutoff;
-    return material.opacity >= 1.0f && !material.texture2D.image.hasTransparency() &&
-           !material.cubemap.image.hasTransparency();
+    // Opaque depth draws need only the last known alpha classification, never the color maps.
+    return material.opacity >= 1.0f && !material.texture2D.image.hasTransparency(false) &&
+           !material.cubemap.image.hasTransparency(false);
 }
 
 void Renderer::drawRegistered()
 {
     auto& buffer = drawBuffer();
     const auto* scene = buffer.scene;
-    const SceneShadows* shadows = nullptr;
-    if (scene) {
-        const auto receivesShadow = [](const Renderer* mesh) {
-            return mesh->type_ == RenderType::ThreeD && mesh->material.receiveShadows;
-        };
-        if (std::any_of(buffer.meshes.begin(), buffer.meshes.end(), receivesShadow) &&
-            std::any_of(buffer.meshes.begin(), buffer.meshes.end(), [](const Renderer* mesh) {
-                return mesh->castsShadow();
-            })) {
-            auto& map = buffer.shadowMaps.try_emplace(scene).first->second;
-            map.prepare(*scene, buffer.meshes);
-            shadows = &map;
-        }
-    }
-
     const auto view = activeViewer ? activeViewer->viewMatrix() : glm::mat4(1);
     const auto projection = activeViewer ? activeViewer->projection : glm::mat4(1);
     const auto camera = activeViewer ? activeViewer->transform.position.toGlm() : glm::vec3(0, 0, 5);
     const auto viewProjection = projection * view;
 
     // Sort only 3D submissions. The registry also determines stable tie order and shadow cache identity.
-    struct BlendedMesh {
+    auto* hierarchy = HiZ::current();
+    const bool frontToBack = hierarchy && Core::graphicsSettings().depthWrite;
+    struct Submission {
         const Renderer* mesh;
         float depth;
     };
     std::vector<const Renderer*> ordered;
-    std::vector<BlendedMesh> blended;
+    std::vector<Submission> opaque, blended;
+    std::vector<const Renderer*> visible;
+    visible.reserve(buffer.meshes.size());
     ordered.reserve(buffer.meshes.size());
+    bool needsShadows = false;
     for (const auto* mesh : buffer.meshes) {
+        if (!mesh->visibleIn(viewProjection)) continue;
+        visible.push_back(mesh);
         if (mesh->type_ == RenderType::TwoD) continue;
-        if (!mesh->usesBlending()) {
-            ordered.push_back(mesh);
+        needsShadows |= mesh->material.receiveShadows;
+        // Sorting must not restore unloaded surface images before visibility is known.
+        if (!mesh->usesBlending(!hierarchy)) {
+            if (frontToBack) {
+                const auto bounds = hierarchy->project(viewProjection * mesh->transform.matrix(),
+                                                       mesh->localCenter_, mesh->geometry_->halfExtent);
+                opaque.push_back({mesh, bounds.nearest});
+            } else {
+                ordered.push_back(mesh);
+            }
             continue;
         }
         const auto center = view * mesh->transform.matrix() * glm::vec4(mesh->localCenter_, 1);
@@ -283,22 +473,33 @@ void Renderer::drawRegistered()
         if (!std::isfinite(depth)) throw std::invalid_argument("Transparent mesh depth must be finite");
         blended.push_back({mesh, depth});
     }
-    std::stable_sort(blended.begin(), blended.end(), [](const BlendedMesh& a, const BlendedMesh& b) {
+    std::stable_sort(opaque.begin(), opaque.end(), [](const Submission& a, const Submission& b) {
+        return a.depth < b.depth;
+    });
+    for (const auto& entry : opaque) ordered.push_back(entry.mesh);
+    std::stable_sort(blended.begin(), blended.end(), [](const Submission& a, const Submission& b) {
         return a.depth > b.depth;
     });
     for (const auto& entry : blended) ordered.push_back(entry.mesh);
 
+    const SceneShadows* shadows = nullptr;
+    if (scene && needsShadows) {
+        // An off-camera caster can still project onto a visible receiver.
+        auto& map = buffer.shadowMaps.try_emplace(scene).first->second;
+        map.prepare(*scene, buffer.meshes);
+        shadows = &map;
+    }
     if (scene && !ordered.empty()) prepareSceneLights(*scene, shadows);
     auto next = ordered.begin();
-    for (const auto* mesh : buffer.meshes) {
-        if (mesh->type_ == RenderType::TwoD) mesh->draw(viewProjection, camera);
+    for (const auto* mesh : visible) {
+        if (mesh->type_ == RenderType::TwoD) mesh->drawWithLighting(nullptr, viewProjection, camera, nullptr, true);
         else (*next++)->drawWithLighting(scene, viewProjection, camera, shadows, true);
     }
 }
 
 bool Renderer::RegisterRenderable(const Renderer& renderable)
 {
-    if (!renderable.vao_) throw std::logic_error("Cannot register a moved-from Renderer");
+    if (!renderable.geometry_) throw std::logic_error("Cannot register a moved-from Renderer");
     auto& meshes = drawBuffer().meshes;
     if (std::find(meshes.begin(), meshes.end(), &renderable) != meshes.end()) return false;
     meshes.push_back(&renderable);
@@ -333,16 +534,6 @@ void Renderer::PurgeDrawBuffer() noexcept
 Renderer::~Renderer()
 {
     RemoveRenderable(*this);
-    release();
-}
-
-void Renderer::release() noexcept
-{
-    if (ebo_) glDeleteBuffers(1, &ebo_);
-    if (vbo_) glDeleteBuffers(1, &vbo_);
-    if (vao_) glDeleteVertexArrays(1, &vao_);
-    vao_ = vbo_ = ebo_ = 0;
-    indexCount_ = 0;
 }
 
 Renderer::Renderer(Renderer&& other) noexcept { *this = std::move(other); }
@@ -352,17 +543,13 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept
     if (this != &other) {
         RemoveRenderable(*this);
         RemoveRenderable(other);
-        release();
+        geometry_ = std::move(other.geometry_);
         transform = other.transform;
         uvRegion = other.uvRegion;
         material = std::move(other.material);
         lighting = other.lighting;
         type_ = other.type_;
         localCenter_ = other.localCenter_;
-        vao_ = std::exchange(other.vao_, 0);
-        vbo_ = std::exchange(other.vbo_, 0);
-        ebo_ = std::exchange(other.ebo_, 0);
-        indexCount_ = std::exchange(other.indexCount_, 0);
         geometryId_ = std::exchange(other.geometryId_, 0);
     }
     return *this;
@@ -425,6 +612,78 @@ bool validColor(const glm::vec3& color)
         && color.x >= 0 && color.y >= 0 && color.z >= 0;
 }
 
+// Always fill the background without touching depth, even in wireframe mode.
+class ScopedSkyboxState {
+public:
+    ScopedSkyboxState()
+    {
+        GraphicsSettings settings;
+        settings.depthTest = false;
+        settings.depthWrite = false;
+        Core::setGraphicsSettings(settings);
+        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    }
+
+    ~ScopedSkyboxState()
+    {
+        if (!seamless_) glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+        Core::setGraphicsSettings(previous_);
+    }
+
+private:
+    GraphicsSettings previous_ = Core::graphicsSettings();
+    bool seamless_ = glIsEnabled(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+};
+
+void drawSkybox()
+{
+    if (!skySettings.enabled || !activeViewer || activeViewer->projection[3][3] != 0.0f) return;
+
+    // Keep the perspective rays but drop camera translation, scale and both clip distances.
+    Transform orientation;
+    orientation.rotation = activeViewer->transform.rotation;
+    auto projection = activeViewer->projection;
+    for (int column = 0; column < 4; ++column) projection[column][2] = 0.0f;
+    const ScopedSkyboxState state;
+    skyMesh->draw(projection * glm::transpose(orientation.matrix()), glm::vec3(0));
+}
+}
+
+void Renderer::setSkybox(const Skybox& sky)
+{
+    if (!sky.cubemap.isCubemap())
+        throw std::invalid_argument("Skybox requires a cubemap loaded with Texture::loadCubemap");
+    if (!validColor(sky.tint) || !std::isfinite(sky.intensity) || sky.intensity < 0 ||
+        !validColor(sky.tint * sky.intensity) || !std::isfinite(sky.yaw))
+        throw std::invalid_argument("Skybox requires finite yaw and finite nonnegative tint and intensity");
+
+    const auto rotation = Math::fromEulerDegrees({0, sky.yaw, 0});
+    if (!skyMesh) {
+        auto mesh = std::make_unique<Renderer>(Renderer::cube());
+        mesh->setFrustumCulling(false);
+        mesh->material.shader = ShaderCompiler::builtin2D();
+        skyMesh = std::move(mesh);
+    }
+    skySettings = sky;
+    skyMesh->material.cubemap.image = sky.cubemap;
+    skyMesh->material.baseColor = sky.tint * sky.intensity;
+    skyMesh->transform.rotation = rotation;
+    windowPresentation::setBackground(drawSkybox, clearSkybox);
+}
+
+Skybox Renderer::skybox()
+{
+    return skySettings;
+}
+
+void Renderer::clearSkybox() noexcept
+{
+    windowPresentation::setBackground(nullptr, nullptr);
+    skyMesh.reset();
+    skySettings = {};
+}
+
+namespace {
 void validateSurface(const Material& material, const Lighting& lighting, const UVRegion& region)
 {
     if (!validColor(material.baseColor) || !validColor(material.ambientColor) ||
@@ -701,12 +960,13 @@ struct DirectionalShadowMap::State {
     struct MaskSlot {
         std::weak_ptr<Texture::State> image;
         TextureSampling sampling;
+        std::uint64_t revision = 0;
 
         bool operator==(const MaskSlot& other) const noexcept
         {
             const auto& x = sampling;
             const auto& y = other.sampling;
-            return !image.owner_before(other.image) && !other.image.owner_before(image) &&
+            return revision == other.revision && !image.owner_before(other.image) && !other.image.owner_before(image) &&
                    x.wrapU == y.wrapU && x.wrapV == y.wrapV && x.wrapW == y.wrapW &&
                    x.minFilter == y.minFilter && x.magFilter == y.magFilter && x.mipmap == y.mipmap;
         }
@@ -721,8 +981,6 @@ struct DirectionalShadowMap::State {
 
     struct Caster {
         std::uint64_t geometryId;
-        GLuint vao;
-        GLsizei indexCount;
         glm::mat4 model;
         float cutoff = 0;
         float opacity = 1;
@@ -803,12 +1061,16 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
 {
     const bool hasDepth = state_ && state_->scene;
     if (state_) state_->scene = nullptr;
+    // Keep pointers local to preparation. The cached snapshot stores only stable mesh IDs.
+    std::vector<const Renderer*> meshes;
+    meshes.reserve(casters.size());
     std::vector<State::Caster> eligible;
     eligible.reserve(casters.size());
     for (const auto* caster : casters) {
-        if (!caster || !caster->vao_) throw std::invalid_argument("Shadow casters must be live meshes");
+        if (!caster || !caster->geometry_) throw std::invalid_argument("Shadow casters must be live meshes");
         if (!caster->castsShadow()) continue;
-        State::Caster entry{caster->geometryId_, caster->vao_, caster->indexCount_, caster->transform.matrix()};
+        meshes.push_back(caster);
+        State::Caster entry{caster->geometryId_, caster->transform.matrix()};
         const auto& material = caster->material;
         if (material.alphaCutoff > 0) {
             validateSurface(material, caster->lighting, caster->uvRegion);
@@ -818,8 +1080,10 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
             entry.cutoff = material.alphaCutoff;
             entry.opacity = material.opacity;
             entry.uv = caster->uvRegion;
-            entry.surface = {material.texture2D.image.state_, material.texture2D.sampling};
-            entry.cube = {material.cubemap.image.state_, material.cubemap.sampling};
+            entry.surface = {material.texture2D.image.state_, material.texture2D.sampling,
+                             material.texture2D.image.revision()};
+            entry.cube = {material.cubemap.image.state_, material.cubemap.sampling,
+                             material.cubemap.image.revision()};
         }
         eligible.push_back(std::move(entry));
     }
@@ -938,7 +1202,11 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, state_->texture, 0, layer);
         glClear(GL_DEPTH_BUFFER_BIT);
         glUniformMatrix4fv(viewLocation, 1, GL_FALSE, glm::value_ptr(matrix));
-        for (const auto& caster : eligible) {
+        for (std::size_t i = 0; i < eligible.size(); ++i) {
+            const auto& caster = eligible[i];
+            const auto& mesh = *meshes[i];
+            if (!intersectsFrustum(matrix * caster.model, mesh.localCenter_, mesh.geometry_->halfExtent)) continue;
+            GPUResourceManager::load(mesh);
             glUniformMatrix4fv(modelLocation, 1, GL_FALSE, glm::value_ptr(caster.model));
             ScopedTextureBindings images;
             glUniform1f(cutoffLocation, caster.cutoff);
@@ -949,8 +1217,7 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
                 caster.surface.bind(images, 0, shader.location("hasTexture2D"), false);
                 caster.cube.bind(images, 1, shader.location("hasCubemap"), true);
             }
-            glBindVertexArray(caster.vao);
-            glDrawElements(GL_TRIANGLES, caster.indexCount, GL_UNSIGNED_INT, nullptr);
+            mesh.geometry_->draw();
         }
     }
     state_->casters = std::move(eligible);
@@ -974,6 +1241,7 @@ void Shader::State::uploadUniforms(const Renderer& mesh, const glm::mat4& viewPr
 
     // OpenGL ignores location -1, so shaders may omit any unused inputs.
     glUseProgram(program);
+    glUniform1i(location("linearOutput"), windowPresentation::linearColor());
     glUniformMatrix4fv(location("model"), 1, GL_FALSE, glm::value_ptr(model));
     glUniformMatrix4fv(location("viewProjection"), 1, GL_FALSE, glm::value_ptr(viewProjection));
     glUniformMatrix3fv(normalLocation, 1, GL_FALSE, glm::value_ptr(normalMatrix));
@@ -1123,9 +1391,17 @@ void Renderer::uploadSceneLighting(const Shader::State& shader, const SceneLight
 
 void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& viewProjection,
                                 const glm::vec3& cameraPosition, const DirectionalShadowMap* shadows,
-                                bool lightsPrepared) const
+                                bool buffered) const
 {
-    if (!vao_) throw std::logic_error("Cannot draw a moved-from Renderer");
+    if (!buffered && !visibleIn(viewProjection)) return;
+    auto* hierarchy = geometry_->frustumCulling ? HiZ::current() : nullptr;
+    HiZ::Bounds bounds;
+    if (hierarchy) {
+        bounds = hierarchy->project(viewProjection * transform.matrix(), localCenter_, geometry_->halfExtent);
+        if (hierarchy->hidden(bounds)) return;
+    }
+    GPUResourceManager::load(*this);
+    windowPresentation::drawBackgroundIfPending();
     validateSurface(material, lighting, uvRegion);
     const auto& surface = material.texture2D;
     const auto& cube = material.cubemap;
@@ -1138,7 +1414,7 @@ void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& vie
     if (!shader.valid())
         shader = type_ == RenderType::TwoD ? ShaderCompiler::builtin2D() : ShaderCompiler::builtin3D();
     const auto& state = *shader.state_;
-    if (scene && !lightsPrepared) prepareSceneLights(*scene, shadows);
+    if (scene && !buffered) prepareSceneLights(*scene, shadows);
     ScopedStorageBinding lightBinding(0, scene && state.sceneBuffer ?
         drawBuffer().lightBuffers.at(scene).gpu.name() : 0);
     state.uploadUniforms(*this, viewProjection, cameraPosition);
@@ -1217,8 +1493,8 @@ void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& vie
 
     // Every mesh uses the same winding and culling rules from Core.
     ScopedTransparency blending(usesBlending());
-    glBindVertexArray(vao_);
-    glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
+    geometry_->draw();
+    if (hierarchy) hierarchy->recordDraw(bounds);
     glBindVertexArray(0);
 
     if (shadowIndex >= 0) {

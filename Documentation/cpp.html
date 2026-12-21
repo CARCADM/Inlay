@@ -1,0 +1,1179 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Build a native scene with the Inlay SDK and explore the C++ API.">
+    <meta name="theme-color" content="#401D63">
+    <title>C++ runtime · Inlay Documentation</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="reference.js" defer></script>
+</head>
+<body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="masthead">
+        <div class="bar">
+            <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>Inlay <span>Docs</span></a>
+            <nav aria-label="Main navigation"><a href="index.html">Overview</a><a href="lua.html">Lua</a><a href="cpp.html" aria-current="page">C++</a></nav>
+            <a class="source" href="https://github.com/CARCADM/Inlay">GitHub <span aria-hidden="true">↗</span></a>
+        </div>
+    </header>
+    <main id="main" class="doc-layout">
+    <aside class="sidebar">
+        <nav aria-label="C++ page contents">
+            <a class="back" href="index.html">← Overview</a>
+            <div class="toc">
+<ul>
+<li><a href="#getting-started">Getting started</a><ul>
+<li><a href="#first-scene">First scene</a></li>
+</ul>
+</li>
+<li><a href="#api-reference">API reference</a><ul>
+<li><a href="#gameobjects">GameObjects</a></li>
+<li><a href="#draw-buffer">Draw buffer</a></li>
+<li><a href="#meshes">Meshes</a><ul>
+<li><a href="#custom-triangles">Custom triangles</a></li>
+</ul>
+</li>
+<li><a href="#materials">Materials</a></li>
+<li><a href="#physically-based-materials">Physically based materials</a></li>
+<li><a href="#textures">Textures</a><ul>
+<li><a href="#sampling-and-image-regions">Sampling and image regions</a></li>
+<li><a href="#frustum-culling">Frustum culling</a></li>
+<li><a href="#hi-z-occlusion-culling">Hi-Z occlusion culling</a></li>
+<li><a href="#gpu-geometry-residency">GPU geometry residency</a></li>
+<li><a href="#gpu-texture-residency">GPU texture residency</a></li>
+<li><a href="#hdr-and-bloom">HDR and bloom</a></li>
+<li><a href="#msaa-and-output-gamma">MSAA and output gamma</a></li>
+<li><a href="#skybox">Skybox</a></li>
+<li><a href="#cubemaps">Cubemaps</a></li>
+</ul>
+</li>
+<li><a href="#culling-and-depth">Culling and depth</a></li>
+<li><a href="#scene-lighting">Scene lighting</a></li>
+<li><a href="#scene-shadows">Scene shadows</a></li>
+<li><a href="#shaders">Shaders</a><ul>
+<li><a href="#sisl-and-disk-caching">SiSL and disk caching</a></li>
+<li><a href="#custom-glsl-programs">Custom GLSL programs</a></li>
+<li><a href="#shader-contract">Shader contract</a></li>
+</ul>
+</li>
+<li><a href="#transforms">Transforms</a></li>
+<li><a href="#viewers">Viewers</a></li>
+<li><a href="#windows">Windows</a></li>
+<li><a href="#input-and-events">Input and events</a></li>
+<li><a href="#time">Time</a></li>
+<li><a href="#physics-world">Physics world</a></li>
+<li><a href="#primitive-collision-checks">Primitive collision checks</a></li>
+<li><a href="#colliders-and-physics-objects">Colliders and physics objects</a></li>
+</ul>
+</li>
+</ul>
+</div>
+
+        </nav>
+    </aside>
+    <article class="reference">
+        <header class="doc-header">
+            <span class="language">C++ development kit</span>
+            <h1>C++ documentation</h1>
+            <p>Build a native scene with the Inlay SDK and explore the C++ API.</p>
+            <a class="button" href="https://github.com/CARCADM/Inlay/releases/latest">Get the C++ kit ↗</a>
+        </header>
+        <div class="reference-search" hidden>
+            <label for="query">Find an API topic</label>
+            <input type="search" id="query" placeholder="Try shadows or setOcclusionCulling" autocomplete="off" aria-controls="matches">
+            <div id="matches" hidden><p id="search-status" role="status"></p><ul></ul></div>
+        </div>
+        <div class="prose"><h2 id="getting-started">Getting started</h2>
+<p>Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the kit in your editor and edit <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/project/main.cpp">project/main.cpp</a> and <a href="https://github.com/CARCADM/Inlay/tree/HEAD/CDevelopment/project/assets/">project/assets/</a>. You can rename the project folder and pass its new name to the build script. The C++ workflow gives you direct control of the application loop and native APIs. Lua is Inlay's primary scene-authoring workflow and ships separately in LuaDevelopment.zip.</p>
+<p>The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake and Ninja. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.</p>
+<pre><code class="language-powershell">.\build.bat project
+.\build\project\Game.exe
+</code></pre>
+<p>For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Recompile existing native projects with the matching headers, import library and DLL because the Material and SceneLighting layouts changed.</p>
+<p>The release starter opens an empty window. The recommended workspace is below. Put reusable implementation files in <code>src/</code>, add them to <code>add_executable</code> and place headers in <code>include/</code>. Asset subfolders are optional. The first example uses your own image.</p>
+<pre><code class="language-text">project/
+    CMakeLists.txt
+    main.cpp
+    include/
+    src/
+    assets/
+        shaders/
+        textures/
+</code></pre>
+<p>The starter uses the source assets during development. For distribution, copy your assets and licenses and change the asset root to a location relative to the installed game.</p>
+<h3 id="first-scene">First scene</h3>
+<p>This complete <code>main.cpp</code> draws a square. Save your image at <code>project/assets/textures/brick.jpg</code> first. Press <strong>F</strong> to turn it around and <strong>C</strong> to toggle culling. With culling on, the back disappears. With culling off, the back shows a mirrored image.</p>
+<pre><code class="language-cpp">#include &quot;Inlay.hpp&quot;
+#include &lt;exception&gt;
+#include &lt;iostream&gt;
+
+int main()
+{
+    try {
+        Assets::setRoot(GAME_ASSET_DIR);
+        Window window(&quot;Textured square&quot;);
+        Core::setBackfaceCulling(true);
+
+        Viewer camera;
+        camera.transform.position.z = 3.0f;
+        GameObject wall(Renderer::rectangle(2.0f, 2.0f));
+        wall.material().texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;);
+
+        bool flipped = false;
+        while (EventBus::PollEvents()) {
+            if (Input::GetDown(KeyCode::Escape)) break;
+
+            if (Input::GetDown(KeyCode::C))
+                Core::setBackfaceCulling(!Core::graphicsSettings().backfaceCulling);
+
+            if (Input::GetDown(KeyCode::F)) {
+                flipped = !flipped;
+                const float yaw = flipped ? 180.0f : 0.0f;
+                wall.renderable().transform.rotation = Math::fromEulerDegrees({0.0f, yaw, 0.0f});
+            }
+
+            if (!window.beginFrame()) continue;
+            const auto size = window.pixelSize();
+            camera.projection = Viewport::orthographic(size.x, size.y, 1.5f, 0.1f, 10.0f);
+            window.present();
+        }
+    } catch (const std::exception&amp; error) {
+        std::cerr &lt;&lt; error.what() &lt;&lt; '\n';
+        return 1;
+    }
+    return 0;
+}
+</code></pre>
+<p>Create the window first and keep it alive until the meshes, textures, shaders and shader compilers have been destroyed. Use the main thread. Load assets once before the loop. Transform and material edits persist, and each <code>draw()</code> applies only to the current frame.</p>
+<p>The starter CMake project defines <code>GAME_ASSET_DIR</code> as its source directory’s <code>assets/</code> folder. In another application, pass your own asset directory to <code>Assets::setRoot()</code>. The default is <code>assets/</code> beneath the working directory. <code>Assets::resolve()</code> accepts either slash and rejects absolute paths and paths that escape the root.</p>
+<h2 id="api-reference">API reference</h2>
+<h3 id="gameobjects">GameObjects</h3>
+<p>Create a GameObject on the main thread after opening a window. It owns its mesh and automatically adds its components to the draw and physics buffers. The body supplies the initial pose when both components are present. Use matching local dimensions for the mesh and collider. Scale applies to both.</p>
+<pre><code class="language-cpp">PhysicsWorld world;
+SceneLighting lights;
+lights.addLight(Light{LightType::Directional});
+lights.activate();
+
+PhysicsObject box(Collision{Collisions::OBB{{}, Vector(0.5f), {}}});
+box.transform.position = {0, 2, 0};
+GameObject crate(world, Renderer::cube(), box);
+crate.material().baseColor = {1, 0.5f, 0.1f};
+crate.setAngularVelocity({0, 2, 0});
+
+PhysicsObject floor(Collision{Collisions::AABB{Vector(-0.5f), Vector(0.5f)}}, 0);
+floor.transform.scale = {10, 1, 10};
+floor.transform.position.y = -0.5f;
+GameObject ground(world, Renderer::cube(), floor);
+
+// Once per update, with dt in seconds
+world.step(dt);
+if (crate.hadContact(ground)) crate.material().baseColor = {0, 1, 0};
+if (window.beginFrame()) window.present();
+</code></pre>
+<p>Use <code>GameObject panel(Renderer::rectangle())</code> for a visual or <code>GameObject player(world, capsule, 0.0f)</code> for an invisible controller with gravity disabled. Keep each object at a stable address. For a growing collection use <code>std::unique_ptr&lt;GameObject&gt;</code>. Destruction unregisters both components. Release mesh owners before the last window.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>transform()</code>, <code>setTransform(pose)</code></td>
+<td>Read the current pose or replace it. Setting a simulated pose rebuilds the collider, preserving velocity and gravity. Use velocity for continuous movement.</td>
+</tr>
+<tr>
+<td><code>setVisible(false)</code></td>
+<td>Hide a mesh while its simulation continues. Use true to restore drawing, including after a draw buffer purge.</td>
+</tr>
+<tr>
+<td><code>material()</code>, <code>renderable()</code></td>
+<td>Borrow the material or mesh for direct edits. Keep the mesh in its owner. Direct mesh pose edits last until the next simulation write.</td>
+</tr>
+<tr>
+<td><code>setVelocity(v)</code>, <code>setAngularVelocity(w)</code>, <code>setFriction(f)</code>, <code>resetBody(p, v)</code></td>
+<td>Use the same units and rules as <a href="#physics-world">PhysicsWorld</a>.</td>
+</tr>
+<tr>
+<td><code>physicsObject()</code></td>
+<td>Read a detached snapshot. To change mass or shape, edit it and call <code>setPhysicsObject(world, snapshot, gravityFactor)</code>. The factor defaults to 1.</td>
+</tr>
+<tr>
+<td><code>physicsWorld()</code>, <code>bodyId()</code></td>
+<td>Access the live backend. For example, <code>world.setFriction(crate.bodyId(), 0.3f)</code>.</td>
+</tr>
+<tr>
+<td><code>removePhysics()</code>, <code>hasPhysics()</code>, <code>hasRenderable()</code></td>
+<td>Detach a body or inspect components. Accessing a missing component throws.</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>world.replaceBody(id, description, gravityFactor)</code> preserves the ID and updates the linked pose. <code>world.setTransform(id, pose)</code> changes pose and scale. <code>world.removeBody(id)</code>, <code>world.clear()</code> and world destruction detach affected bodies while keeping their meshes alive. Clearing also removes standalone bodies. Step each world once per update even with multiple windows.</p>
+<h3 id="draw-buffer">Draw buffer</h3>
+<p>Register a mesh once to draw it just before each drawable window swaps. Call <code>beginFrame()</code> to clear the window and <code>present()</code> when ready. Buffered draws follow immediate draws. Each presentation draws opaque and cutout 3D meshes first, then blended 3D meshes from far to near using the transformed center of each mesh’s bounds. Equal depths keep registration order. 2D meshes keep their original slots. For immediate rendering, submit opaque meshes first and blended meshes back to front. Intersecting translucent meshes may need to be split for accurate sorting. Set an active <code>SceneLighting</code> to use scene lights and <a href="#scene-shadows">automatic shadows</a> for buffered 3D meshes. Without a scene they use per-mesh fallback lighting.</p>
+<pre><code class="language-cpp">auto mesh = Renderer::rectangle();
+Renderer::RegisterRenderable(mesh);
+
+// Inside the frame loop, the window draws the registered mesh when it presents.
+if (window.beginFrame()) window.present();
+
+Renderer::RemoveRenderable(mesh);
+Renderer::PurgeDrawBuffer();
+</code></pre>
+<p>Duplicate registration returns <code>false</code>. Removal returns whether the mesh was registered. Purge drops every registration and leaves the meshes alive. Destruction and moves unregister the affected meshes, so register the destination again after a move. Keep mesh and window operations on the main thread. Immediate draws remain useful for per-window control.</p>
+<h3 id="meshes">Meshes</h3>
+<p>Each factory creates a distinct, movable <code>Renderer</code>. Dimensions must be finite and positive. All four primitives include normals and UVs.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Factory with defaults</th>
+<th>Geometry</th>
+<th>Default shading</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Renderer::rectangle(1.0f, 1.0f)</code></td>
+<td>Centered XY plane, width and height, front toward +Z</td>
+<td>Unlit 2D</td>
+</tr>
+<tr>
+<td><code>Renderer::triangle(1.0f)</code></td>
+<td>Equilateral XY triangle centered on its centroid, front toward +Z</td>
+<td>Unlit 2D</td>
+</tr>
+<tr>
+<td><code>Renderer::cube(1.0f)</code></td>
+<td>Centered cube with one full image per face</td>
+<td>Lit 3D</td>
+</tr>
+<tr>
+<td><code>Renderer::prism(0.5f, 1.0f, 3)</code></td>
+<td>Regular prism along Z, circumradius, depth and 3–4096 sides</td>
+<td>Lit 3D</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>renderType()</code> reports the original <code>RenderType::TwoD</code> or <code>RenderType::ThreeD</code> choice. Both use world transforms, projection, depth and culling. <code>render()</code> is an alias for <code>draw()</code>. A renderer can be moved but cannot be copied or drawn after being moved from.</p>
+<h4 id="custom-triangles">Custom triangles</h4>
+<p>Supply positions in local space and zero-based indices in groups of three. List each triangle counterclockwise as viewed from its front. The constructor uploads the data immediately.</p>
+<pre><code class="language-cpp">const std::vector&lt;glm::vec3&gt; points{
+    {-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}
+};
+const std::vector&lt;unsigned int&gt; indices{0, 1, 2, 0, 2, 3};
+const std::vector&lt;Vector2&gt; uv{{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+
+Renderer panel(points, indices, {}, RenderType::TwoD, uv);
+panel.material.texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;);
+</code></pre>
+<ul>
+<li>The vector overload takes <code>points, indices, normals, type, texCoords</code>. Omit the last three for generated normals, 3D shading and generated UVs. Each supplied attribute array needs one entry per vertex.</li>
+<li>The raw array overload takes <code>points, pointCount, indices, indexCount, normals, type, texCoords</code>. Use <code>nullptr</code> for omitted attribute arrays. Counts are numbers of elements.</li>
+<li>Generated normals average adjacent face contributions by area. Split vertices to get hard edges or separate UVs at a seam. Generated UVs use the XY bounds in 2D and the two widest axes in 3D. A flat axis maps to 0.5.</li>
+</ul>
+<h3 id="materials">Materials</h3>
+<p>Assign a <code>Material</code> to change the whole surface. Change just <code>material.shader</code> to keep existing colors and textures. Copies share the underlying GPU images and programs, while individual settings remain editable.</p>
+<pre><code class="language-cpp">Material brick;
+brick.texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;);
+brick.roughness = 0.8f;
+brick.metallic = 0.0f;
+
+auto box = Renderer::cube();
+box.material = brick;
+box.lighting.direction = {-0.5f, -1.0f, -0.8f};
+</code></pre>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Effect in built-in shaders</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>baseColor</code></td>
+<td>White</td>
+<td>Multiplies sampled RGB. Use white for an untinted image.</td>
+</tr>
+<tr>
+<td><code>ambientColor</code></td>
+<td>0.2 per channel</td>
+<td>Indirect light response in 3D</td>
+</tr>
+<tr>
+<td><code>diffuseColor</code></td>
+<td>White</td>
+<td>Diffuse tint in 3D</td>
+</tr>
+<tr>
+<td><code>specularColor</code></td>
+<td>0.35 per channel</td>
+<td>Legacy custom shaders</td>
+</tr>
+<tr>
+<td><code>shininess</code></td>
+<td>32</td>
+<td>Legacy custom shaders. Minimum 1.</td>
+</tr>
+<tr>
+<td><code>opacity</code></td>
+<td>1</td>
+<td>Multiplies texture alpha. Range 0 to 1.</td>
+</tr>
+<tr>
+<td><code>texture2D</code>, <code>cubemap</code></td>
+<td>Empty</td>
+<td>Independent image and sampling settings</td>
+</tr>
+<tr>
+<td><code>shader</code></td>
+<td>Type-specific built-in on a new renderer</td>
+<td>An empty <code>Shader{}</code> falls back to the renderer's default shader.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Use finite, nonnegative RGB values. For draws without scene lighting, each renderer uses its own <code>lighting.direction</code> (the world-space direction the light travels), <code>lighting.color</code>, and <code>lighting.ambientColor</code>. Use a finite, nonzero direction. The built-in 2D shader is unlit.</p>
+<p><strong><code>resetMaterial()</code> clears all texture slots</strong> and restores the original shader and material defaults. It leaves the UV region, transform and lighting alone.</p>
+<p><code>alphaCutoff</code> defaults to 0, which allows translucent surfaces to blend with depth writes temporarily disabled. Set a value in (0, 1] for fences, leaves or other cutouts. Built-in shaders discard pixels where opacity times the sampled base texture and cubemap alpha falls below the threshold. Surviving pixels are opaque and follow the configured depth settings. The shadow pass uses the same mask and UV region. Custom fragment shaders should implement the same comparison with <code>material.alphaCutoff</code> and <code>discard</code>.</p>
+<p>Repeated loads of a resolved path or an ordered set of cubemap faces share the live GPU image. Each slot keeps independent wrapping, filtering and mipmap settings. The cache holds weak references, so a later request reloads from disk once the last owner releases the image.</p>
+<p>Use <code>mesh.material.alphaCutoff = 0.5f;</code> to enable a cutout.</p>
+<h3 id="physically-based-materials">Physically based materials</h3>
+<p>The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX microfacets, Smith masking and Schlick Fresnel. Point and spot lights use inverse-square attenuation with a smooth cutoff at their range. Revisit brightness values from older scenes. Lighting uses linear RGB, followed by Reinhard tone mapping and sRGB output. The unlit 2D shader still multiplies the image by the tint.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>metallic</code></td>
+<td>0</td>
+<td>0 for a dielectric, 1 for a metal whose reflection is tinted by base color</td>
+</tr>
+<tr>
+<td><code>roughness</code></td>
+<td>0.5</td>
+<td>0 for polished, 1 for matte. Shading uses a minimum of 0.045 for numerical stability.</td>
+</tr>
+<tr>
+<td><code>ambientOcclusion</code></td>
+<td>1</td>
+<td>Ambient visibility. Zero blocks the ambient term only.</td>
+</tr>
+<tr>
+<td><code>normalScale</code></td>
+<td>1</td>
+<td>Nonnegative strength of tangent-space XY perturbations</td>
+</tr>
+<tr>
+<td><code>emissiveColor</code>, <code>emissiveStrength</code></td>
+<td>Black, 1</td>
+<td>Linear RGB times a nonnegative multiplier. Emission brightens the surface itself.</td>
+</tr>
+<tr>
+<td><code>normalMap</code></td>
+<td>Empty</td>
+<td>Linear RGB tangent-space normals, +Y up. Provide nondegenerate UVs.</td>
+</tr>
+<tr>
+<td><code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code></td>
+<td>Empty</td>
+<td>Red channel of each linear image multiplies its matching scalar</td>
+</tr>
+<tr>
+<td><code>emissiveMap</code></td>
+<td>Empty</td>
+<td>sRGB image multiplied by emission color and strength</td>
+</tr>
+</tbody>
+</table></div>
+<p>Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Bloom runs on the completed scene. Environment reflections and indirect bounces are outside this model.</p>
+<p>Each new image field is a <code>TextureBinding</code> with independent <code>image</code> and <code>sampling</code>. For example, use <code>box.material.normalMap.image = Texture::load2D("textures/normal.png");</code> and <code>box.material.normalScale = 0.6f;</code>.</p>
+<h3 id="textures">Textures</h3>
+<p><code>Texture::load2D("textures/brick.jpg")</code> reads your image from <code>assets/textures/</code>. Cubemap faces follow the same rule. <code>valid()</code>, <code>width()</code>, <code>height()</code> and <code>mipLevels()</code> report image information. Empty textures return false and zero. Assign <code>Texture{}</code> to a slot's <code>image</code> to remove it.</p>
+<h4 id="sampling-and-image-regions">Sampling and image regions</h4>
+<pre><code class="language-cpp">auto&amp; sampling = wall.material.texture2D.sampling;
+sampling.wrapU = TextureWrap::Repeat;
+sampling.wrapV = TextureWrap::Repeat;
+sampling.minFilter = TextureFilter::Linear;
+sampling.magFilter = TextureFilter::Nearest;
+sampling.mipmap = MipmapFilter::Linear;
+wall.uvRegion.scale = {2.0f, 2.0f}; // Two repeats on each axis.
+</code></pre>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Choices</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>wrapU</code>, <code>wrapV</code>, <code>wrapW</code></td>
+<td><code>TextureWrap::ClampToEdge</code>, <code>Repeat</code>, <code>MirroredRepeat</code>. W applies to cubemaps.</td>
+<td>ClampToEdge</td>
+</tr>
+<tr>
+<td><code>minFilter</code>, <code>magFilter</code></td>
+<td><code>TextureFilter::Nearest</code> or <code>Linear</code> within an image level</td>
+<td>Linear</td>
+</tr>
+<tr>
+<td><code>mipmap</code></td>
+<td><code>MipmapFilter::Disabled</code> uses level zero, <code>Nearest</code> picks one level, <code>Linear</code> blends adjacent levels</td>
+<td>Linear</td>
+</tr>
+</tbody>
+</table></div>
+<p>Mipmaps are generated on every load. Disabling mipmap sampling keeps the generated levels available. To get crisp pixel art, select nearest minification and magnification and disable mipmap sampling.</p>
+<p>The built-ins sample <code>offset + uv * scale</code>. The origin is at the bottom left. Both values belong to the renderer, so you can share a material across sprites.</p>
+<pre><code class="language-cpp">// Select the upper-right tile of a 2 by 2 sheet.
+wall.uvRegion.offset = {0.5f, 0.5f};
+wall.uvRegion.scale = {0.5f, 0.5f};
+// To return to the entire image, assign wall.uvRegion = UVRegion{};
+</code></pre>
+<p>Add padding around sprites to reduce bleeding from adjacent tiles when filtering. To mirror just the picture, use <code>offset = {1, 0}</code> and <code>scale = {-1, 1}</code> on the UV region. This preserves face winding.</p>
+<h4 id="frustum-culling">Frustum culling</h4>
+<p>Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.</p>
+<p>Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.</p>
+<p>An explicit view-projection matrix passed to <code>draw</code> also controls its visibility test. For shaders that displace vertices beyond the original bounds, call <code>mesh.setFrustumCulling(false)</code> or <code>object.renderable().setFrustumCulling(false)</code>. Pass <code>true</code> to restore camera culling. <code>Core::setBackfaceCulling</code> controls triangle back faces separately.</p>
+<h4 id="hi-z-occlusion-culling">Hi-Z occlusion culling</h4>
+<p>Enable hierarchical depth testing after creating the window, before <code>beginFrame()</code>. The setting defaults to off. It applies to each window at its next frame start. Each window keeps its own depth.</p>
+<pre><code class="language-cpp">Core::setOcclusionCulling(true);
+const bool enabled = Core::occlusionCulling();
+</code></pre>
+<p>Pass <code>false</code> to disable it. <code>Core::resetGraphicsSettings()</code> also turns it off. The getter reports the requested setting.</p>
+<ul>
+<li><strong>Draw solid walls first</strong> when drawing manually. Only depth already written this frame can hide later draws. With depth testing and writes enabled, the buffer sorts solid and cutout 3D meshes near to far. Blended meshes keep their far-to-near order and 2D meshes keep their slots.</li>
+<li><strong>Hidden meshes stay registered.</strong> The camera draw skips geometry and texture requests when depth covers the whole projected bounding box. Existing allocations stay resident until unloaded. A shadow redraw can still request geometry and a cutout mask. Other visible users of a shared texture can also load it.</li>
+<li><strong>Visibility is conservative.</strong> A gap, an uncovered MSAA sample, a near-plane intersection or a partly covered edge tile can keep the draw. Blended surfaces do not write depth. Disabling depth testing or using wireframe bypasses Hi-Z. Use <code>mesh.setFrustumCulling(false)</code> for shaders that extend the mesh bounds or write custom depth. This disables both camera tests for that mesh.</li>
+</ul>
+<p>Profile with your scene. Reading reduced depth back from the GPU can outweigh the saved draws in open scenes. The scene framebuffer and Hi-Z storage are separate from the texture and geometry budgets.</p>
+<h4 id="gpu-geometry-residency">GPU geometry residency</h4>
+<p>After opening a window, use <code>GPUResourceManager</code> on the main thread. A mesh starts resident. Hide it or stop drawing it before unloading if you want it to stay out of GPU memory.</p>
+<pre><code class="language-cpp">using GPU = GPUResourceManager;
+GPU::setGeometryBudget(64ull * 1024 * 1024);
+GameObject wall(Renderer::cube());
+wall.setVisible(false);
+GPU::unload(wall.renderable());
+
+// Later, preload before showing it or let the next draw upload it.
+GPU::load(wall.renderable());
+wall.setVisible(true);
+</code></pre>
+<p>Pass a <code>Renderer</code> directly to <code>load</code>, <code>unload</code>, <code>isResident</code> or <code>sizeBytes</code>. Use <code>object.renderable()</code> for a GameObject. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.</p>
+<p>Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>geometryUsage()</code></td>
+<td>Resident vertex and index bytes across windows, including the skybox cube when present.</td>
+</tr>
+<tr>
+<td><code>geometryCount()</code></td>
+<td>Number of resident meshes.</td>
+</tr>
+<tr>
+<td><code>setGeometryBudget(bytes)</code>, <code>geometryBudget()</code></td>
+<td>Set or read the independent geometry limit. Zero means unlimited and is the default.</td>
+</tr>
+<tr>
+<td><code>trimGeometryTo(bytes)</code></td>
+<td>Explicitly release least recently used meshes until usage fits. Returns bytes freed. Zero releases all managed geometry.</td>
+</tr>
+</tbody>
+</table></div>
+<p>A positive limit below current usage raises an error. An upload exceeding the limit also raises an error. Unload other geometry or increase the budget before retrying. Texture controls and accounting are independent.</p>
+<h4 id="gpu-texture-residency">GPU texture residency</h4>
+<p>Call <code>GPUResourceManager</code> on the main thread after creating a window. The budget applies across all windows. A texture shared by several materials has one allocation. Unloading any copy releases the GPU image and its samplers for all copies. Hiding an object alone keeps its textures resident.</p>
+<pre><code class="language-cpp">using GPU = GPUResourceManager;
+GPU::setBudget(256ull * 1024 * 1024); // 256 MiB
+auto brick = Texture::load2D(&quot;textures/brick.png&quot;);
+GameObject wall(Renderer::cube());
+wall.material().texture2D.image = brick;
+wall.setVisible(false);
+GPU::unload(brick);
+
+// Later, preload before showing it to avoid a synchronous load during drawing.
+GPU::load(brick);
+wall.setVisible(true);
+</code></pre>
+<p>Pass any <code>Texture</code> to <code>load</code>, <code>unload</code>, <code>isResident</code> and <code>sizeBytes</code>, including a material map or <code>Renderer::skybox().cubemap</code>. An unloaded handle still reports <code>valid()</code>. Use <code>GPU::isResident(brick)</code> to check for live GPU storage.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setBudget(bytes)</code>, <code>budget()</code></td>
+<td>Set or read the hard texture limit. Zero means unlimited and is the default. A positive limit below current usage is rejected.</td>
+</tr>
+<tr>
+<td><code>usage()</code>, <code>residentCount()</code></td>
+<td>Estimated resident bytes and unique image count. One cubemap counts as one image.</td>
+</tr>
+<tr>
+<td><code>sizeBytes</code>, <code>isResident</code></td>
+<td>Inspect the last successful upload size and current residency without loading. Empty slots return zero and false.</td>
+</tr>
+<tr>
+<td><code>unload</code></td>
+<td>Release storage. Returns true if the image was resident.</td>
+</tr>
+<tr>
+<td><code>load</code></td>
+<td>Make the image resident now. Empty slots raise an error.</td>
+</tr>
+<tr>
+<td><code>trimTo(bytes)</code></td>
+<td>Explicitly unload least recently used images until usage fits. Returns bytes released. Zero unloads all managed textures.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The manager counts four bytes per RGBA8 texel across every mip and cube face. Driver overhead, framebuffers, shadow maps, buffers and shaders are outside this budget. A request that exceeds the budget raises an error. Choose images to unload, call <code>trimTo</code>, or raise the budget before retrying. Trimming can include visible images. Their next use requests them again.</p>
+<p>Each live handle retains its original resolved paths. Loading the same paths or drawing a surface that needs the image reloads it synchronously, including during shadow rendering. Keep the source files available. Failed uploads preserve the handle for retry. Dropping the last reference releases the image. Destroying the last window releases all remaining GPU images and resets the limit.</p>
+<h4 id="hdr-and-bloom">HDR and bloom</h4>
+<pre><code class="language-cpp">// After creating the window
+Core::setHDR({true, 1.2f});
+Core::setBloom({true, 1.0f, 0.2f, 1.0f});
+
+// Edit a copy and reapply it.
+auto bloom = Core::bloom();
+bloom.intensity = 0.35f;
+Core::setBloom(bloom);
+</code></pre>
+<p>The setters replace a complete <code>HDRSettings</code> or <code>BloomSettings</code> value. Read the current settings with <code>Core::hdr()</code> and <code>Core::bloom()</code>. Set <code>enabled = false</code> and reapply to disable an effect.</p>
+<p>Both effects default to off. Each window captures the shared settings at frame start. Resetting graphics settings restores the defaults. Invalid values raise an error and preserve the previous settings.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HDR exposure</td>
+<td>1</td>
+<td>Positive linear multiplier. Doubling adds one stop.</td>
+</tr>
+<tr>
+<td>Bloom threshold</td>
+<td>1</td>
+<td>Nonnegative luminance cutoff before exposure. Only the excess contributes.</td>
+</tr>
+<tr>
+<td>Bloom intensity</td>
+<td>0.15</td>
+<td>Nonnegative multiplier for the blurred highlights.</td>
+</tr>
+<tr>
+<td>Bloom radius</td>
+<td>1</td>
+<td>Sample spacing in half-resolution pixels, greater than 0 and at most 4.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Either effect enables scene-linear rendering in RGBA16F. Bloom on its own uses exposure 1. The engine resolves MSAA, adds bloom, applies exposure and Reinhard tone mapping, encodes to sRGB, then applies the optional gamma adjustment. The final image targets an SDR display. For a visible glow, try a white emissive material with strength 5 against a dark background.</p>
+<p>Clear colors and custom shader RGB outputs are linear in this mode. Built-in shaders decode sRGB base images and skyboxes. Custom shaders can declare <code>uniform bool linearOutput;</code> and return linear values when true, including values above 1. Leave display encoding to the final pass in that case.</p>
+<h4 id="msaa-and-output-gamma">MSAA and output gamma</h4>
+<pre><code class="language-cpp">// After creating a window, before beginFrame.
+Core::setMSAA(4);
+Core::setGamma(1.1f);
+// Use Core::setMSAA(0) and Core::setGamma(1.0f) to restore neutral output.
+</code></pre>
+<p>Settings apply across windows at the start of each frame. Changes during a frame take effect on the next one. Read the requested values with <code>Core::msaa()</code> and <code>Core::gamma()</code>. These controls are separate from the raster settings snapshot. <code>Core::resetGraphicsSettings()</code> resets both groups.</p>
+<p>MSAA accepts 0 (default, off), 2, 4 or 8 samples per pixel. Unsupported counts raise an error and preserve the current setting. Higher sample counts increase GPU memory use and bandwidth. MSAA smooths geometry edges before the display pass.</p>
+<p>Gamma is a positive, finite adjustment to the completed image. The default 1 preserves existing colors. Values above 1 brighten midtones and values below 1 darken them. The display pass computes <code>pow(max(rgb, 0), 1 / gamma)</code> and preserves alpha. Built-in PBR shading already applies sRGB encoding, so start near 1.</p>
+<h4 id="skybox">Skybox</h4>
+<p>Create the sky after opening a window. Use <code>Window::beginFrame</code> and <code>Window::present</code> as usual.</p>
+<pre><code class="language-cpp">Skybox sky;
+sky.cubemap = Texture::loadCubemap({
+    &quot;sky/px.png&quot;, &quot;sky/nx.png&quot;, &quot;sky/py.png&quot;, &quot;sky/ny.png&quot;, &quot;sky/pz.png&quot;, &quot;sky/nz.png&quot;
+});
+sky.intensity = 0.85f;
+Renderer::setSkybox(sky);
+
+// Later, edit a copy and apply it.
+auto settings = Renderer::skybox();
+settings.yaw = 45.0f;
+settings.tint = {0.9f, 0.95f, 1.0f};
+Renderer::setSkybox(settings);
+</code></pre>
+<p>Set <code>settings.enabled = false</code> and reapply to hide the sky. Use <code>Renderer::clearSkybox()</code> to release it. Settings copies share the GPU texture, so destroy them before the last window. The active Viewer controls the sky even when a mesh uses an explicit view-projection matrix.</p>
+<p>Inlay shares one unlit skybox across windows. Load six equally sized square images under <code>assets/</code> in the existing cubemap orientation. Set a perspective camera before the first draw. The sky follows camera rotation and field of view, ignores translation, and leaves depth, lighting and shadows alone. Orthographic views and windows without an active viewer use the clear color.</p>
+<p>The sky draws once per cleared frame, before the first immediate or buffered mesh, including frames with no meshes. Changes after the first draw take effect on the next frame. Tint defaults to white, intensity to 1, yaw to 0 degrees about world Y, and enabled to true. Tint and intensity are nonnegative multipliers. Closing the last window releases the global skybox.</p>
+<h4 id="cubemaps">Cubemaps</h4>
+<p>Provide six equally sized square images in +X, −X, +Y, −Y, +Z, −Z order. The example names stand for your own files.</p>
+<pre><code class="language-cpp">box.material.cubemap.image = Texture::loadCubemap({
+    &quot;right.png&quot;, &quot;left.png&quot;, &quot;top.png&quot;, &quot;bottom.png&quot;, &quot;front.png&quot;, &quot;back.png&quot;
+});
+</code></pre>
+<p>The built-ins use local vertex position as the cubemap direction. Both image slots can be active, in which case their samples multiply. Clear the 2D slot to show the cubemap alone. Cubemap faces retain their native orientation. Assigning the wrong image type to a slot throws when drawn.</p>
+<h3 id="culling-and-depth">Culling and depth</h3>
+<p>Raster settings on <code>Core</code> apply immediately to subsequent draws in every window. Create a window first. The engine starts with culling <strong>off</strong>. The first scene explicitly turns it <strong>on</strong>.</p>
+<pre><code class="language-cpp">Core::setBackfaceCulling(true);
+const auto saved = Core::graphicsSettings();
+
+Core::setBackfaceCulling(false);
+wall.draw(); // Show both sides of this plane.
+Core::setGraphicsSettings(saved);
+</code></pre>
+<p>From +Z looking toward the origin, a default triangle or rectangle is front-facing. Turn it 180° around Y to see its back. Rotating around Z keeps the same side facing you. The GPU uses projected vertex order to identify the front. Mirroring an X or Y scale can reverse it. Changing normals affects lighting only.</p>
+<p>Use a copy of <code>Core::graphicsSettings()</code> to change several fields together. Apply it with <code>Core::setGraphicsSettings(settings)</code>. <code>Core::resetGraphicsSettings()</code> restores all engine defaults.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>What to watch for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backfaceCulling</code></td>
+<td><code>false</code></td>
+<td>When enabled, back-facing triangles disappear, including flat shapes seen from behind.</td>
+</tr>
+<tr>
+<td><code>frontFace</code></td>
+<td><code>FrontFaceWinding::CounterClockwise</code></td>
+<td><code>Clockwise</code> swaps front and back and changes the lit shader's normal orientation.</td>
+</tr>
+<tr>
+<td><code>depthTest</code></td>
+<td><code>true</code></td>
+<td>Disabling makes overlaps depend on draw order and prevents depth writes.</td>
+</tr>
+<tr>
+<td><code>depthWrite</code></td>
+<td><code>true</code></td>
+<td>Disabling can let later objects appear through earlier ones. Frame clears still reset depth.</td>
+</tr>
+<tr>
+<td><code>depthComparison</code></td>
+<td><code>DepthComparison::Less</code></td>
+<td><code>LessEqual</code> permits later fragments at equal depth to overwrite earlier ones.</td>
+</tr>
+<tr>
+<td><code>rasterMode</code></td>
+<td><code>RasterMode::Fill</code></td>
+<td><code>Wireframe</code> shows triangle edges, including diagonals. Filled textures disappear except along edges.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="scene-lighting">Scene lighting</h3>
+<p>Create a <code>SceneLighting</code> collection and pass it to each mesh that should use those lights. The built-in 3D shader sums their diffuse and specular contributions. An empty collection supplies ambient light only. Draw calls without a collection still use the mesh's directional fallback.</p>
+<pre><code class="language-cpp">SceneLighting lights;
+lights.ambientColor = {0.3f, 0.3f, 0.4f};
+
+Light sun{LightType::Directional};
+sun.transform.rotation = Math::fromEulerDegrees({-40.0f, 25.0f, 0.0f});
+lights.addLight(sun);
+
+Light lamp{LightType::Point};
+lamp.transform.position = {1.0f, 2.0f, 3.0f};
+lamp.color = {1.0f, 0.65f, 0.35f};
+lamp.intensity = 2.0f;
+lamp.range = 5.0f;
+const auto lampId = lights.addLight(lamp);
+
+Light beam{LightType::Spot};
+beam.transform.position = {0.0f, 0.0f, 4.0f};
+beam.innerAngleDegrees = 15.0f;
+beam.outerAngleDegrees = 25.0f;
+lights.addLight(beam);
+
+lights.light(lampId).transform.position.x += 0.5f;
+box.draw(lights);
+
+// Remove the lamp before future draws.
+lights.removeLight(lampId);
+</code></pre>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Transform and parameters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Directional</code></td>
+<td>Rotation aims light along local −Z. It reaches every surface regardless of distance.</td>
+</tr>
+<tr>
+<td><code>Point</code></td>
+<td>Position sets the origin. Brightness falls off to zero at <code>range</code>, in scene units.</td>
+</tr>
+<tr>
+<td><code>Spot</code></td>
+<td>Position and rotation aim a cone along local −Z. Light falls off with distance and fades between the inner and outer half angles.</td>
+</tr>
+</tbody>
+</table></div>
+<p>All lights have a finite, nonnegative RGB color and intensity. Scale is ignored. Point and spot lights require a positive finite range. Spot half angles must satisfy <code>0 &lt;= inner &lt; outer &lt;= 90</code> degrees. Invalid light data used by a shader throws during drawing.</p>
+<p>The scene owns a copy of each added light. Keep the returned ID for later edits and removal. Adding or removing lights can invalidate references from <code>light(id)</code>. Scene light storage grows dynamically. The deprecated <code>SceneLighting::maxLights</code> describes the old uniform arrays only. A scene that exceeds GPU storage throws <code>std::length_error</code> when drawn. Keep the window alive until you release the scene and its GPU resources. Use <code>box.draw(lights, viewProjection, cameraPosition)</code> to supply the camera explicitly.</p>
+<h3 id="scene-shadows">Scene shadows</h3>
+<p>The DrawBuffer prepares shadows for participating directional, point and spot lights within the scene’s shadow budget. A shadow dims only that light's direct diffuse and specular contribution. Ambient illumination and other lights remain independent.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Light <code>castShadows</code></td>
+<td><code>true</code></td>
+<td>Allow geometry to block this light.</td>
+</tr>
+<tr>
+<td>Light <code>receiveShadows</code></td>
+<td><code>true</code></td>
+<td>Apply occlusion to the light's contribution on receiving surfaces.</td>
+</tr>
+<tr>
+<td>Material <code>castShadows</code></td>
+<td><code>true</code></td>
+<td>Include this opaque or cutout 3D mesh in the caster set.</td>
+</tr>
+<tr>
+<td>Material <code>receiveShadows</code></td>
+<td><code>true</code></td>
+<td>Shade this 3D surface using participating lights' shadows.</td>
+</tr>
+<tr>
+<td>Light <code>shadowStrength</code></td>
+<td><code>1</code></td>
+<td>Fraction of direct light removed in full shadow, from 0 to 1.</td>
+</tr>
+<tr>
+<td>Light <code>shadowBias</code></td>
+<td><code>0.00005</code></td>
+<td>Normalized depth offset from 0 to 1. Increase slightly to reduce self-shadow speckles. Excess bias separates shadows from objects.</td>
+</tr>
+<tr>
+<td>Light <code>shadowPriority</code></td>
+<td><code>0</code></td>
+<td>Signed 32-bit integer. Higher numbers claim shadow faces first.</td>
+</tr>
+<tr>
+<td>Light <code>shadowFilterRadius</code></td>
+<td><code>1</code></td>
+<td>Use 0 for a hard edge, 1 for 3×3 filtering or 2 for 5×5 filtering.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Both light flags must be enabled. A caster needs its material's <code>castShadows</code>, and a receiver needs its material's <code>receiveShadows</code>. These can be different objects. A mesh needs both flags to shadow itself. Only opaque and cutout 3D meshes cast shadows. A light with either flag disabled or zero shadow strength still illuminates the scene.</p>
+<p>In this example the floor receives shadows from the cube. The scene owns a copy of each light. Edit that copy by ID after adding it.</p>
+<pre><code class="language-cpp">SceneLighting scene;
+scene.shadowBounds = {{-7, -0.3f, -8}, {7, 3.5f, 8}};
+scene.shadowResolution = 1024;
+scene.shadowLayerBudget = 24;
+scene.addLight(Light{LightType::Directional});
+Light lamp{LightType::Point};
+lamp.transform.position = {2, 3, 1};
+const auto lampId = scene.addLight(lamp);
+scene.light(lampId).shadowStrength = 0.8f;
+scene.light(lampId).shadowFilterRadius = 2;
+scene.light(lampId).shadowPriority = 10;
+floor.material.castShadows = false;
+Renderer::setDrawBufferScene(&amp;scene);
+Renderer::RegisterRenderable(floor);
+Renderer::RegisterRenderable(cube);
+</code></pre>
+<p>The DrawBuffer borrows the scene until it is destroyed or replaced. Pass <code>nullptr</code> to restore fallback lighting.</p>
+<p>The default budget is 96 shadow faces, capped by the GPU array-layer limit. Inlay considers eligible lights by descending <code>shadowPriority</code> with insertion order breaking ties. If a light needs more faces than remain, Inlay tries the next light. Zero-intensity lights keep their scene indices and skip built-in shading and shadow allocation. Lights outside the budget still illuminate the scene. A budget of zero disables shadow maps. Set <code>scene.shadowLayerBudget</code> to a nonnegative integer.</p>
+<p>Directional bounds default to <code>{-10, -5, -10}</code> through <code>{10, 10, 10}</code> in world units. Local lights use their own position and range, with a near plane at 0.1% of range. A spotlight also uses its rotation and outer half angle. Resolution defaults to 1024 × 1024 per view. Point lights and spotlights with an outer half angle of at least 85° use six views each. Other lights use one. Lower resolution or disable shadows on fill lights to reduce GPU memory use.</p>
+<p>Each scene caches its depth layers across frames and windows. Moving a light refreshes its affected views. Moving a caster, changing the caster set, resizing the maps or changing the layer count can refresh all views. Moving only the camera or a receiver, changing light color, adjusting a positive strength, or editing bias or filtering reuses cached depth.</p>
+<p>For immediate draws, keep a <code>SceneShadows</code> instance across frames and destroy it before the last window. Supply the caster list after updating transforms and before drawing with the same scene.</p>
+<pre><code class="language-cpp">SceneShadows shadows;
+
+// Inside a successful beginFrame(), after updating transforms
+shadows.prepare(scene, {&amp;cube});
+floor.draw(scene, shadows);
+cube.draw(scene, shadows);
+</code></pre>
+<p>The existing <code>DirectionalShadowMap</code> name and <code>prepare(scene, sunId, bounds, casters, resolution)</code> overload remain available for selecting a single directional light. DrawBuffer registrations and immediate caster lists are independent. Rebuild native applications against the matching SDK headers and DLL after changes to <code>Light</code>, <code>Material</code> and <code>Renderer</code> layouts.</p>
+<h3 id="shaders">Shaders</h3>
+<h4 id="sisl-and-disk-caching">SiSL and disk caching</h4>
+<p>Use a single asset path such as <code>shaders/surface.sisl</code> for a Simple Shader Language program. Save its stages as <code>assets/shaders/surface.vert.sisl</code> and <code>assets/shaders/surface.frag.sisl</code>. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.</p>
+<p>Use <code>vec3 position</code>, <code>vec3 normal</code> and <code>vec2 texCoord</code> (or <code>uv</code>) for mesh inputs. Write <code>out vec4 clipPosition;</code>. Matching vertex outputs and fragment inputs share a name and type. Inlay supplies <code>model</code>, <code>viewProjection</code>, <code>normalMatrix</code>, <code>uvScale</code>, <code>uvOffset</code>, <code>cameraPosition</code>, <code>lightDirection</code>, <code>lightColor</code>, <code>lightAmbientColor</code> and <code>sceneAmbientColor</code>. Declare material fields directly by name, for example <code>uniform vec3 baseColor;</code> and <code>uniform float opacity;</code>. Use <code>albedo</code> or <code>surfaceTexture</code> for the base image. Other supported textures are <code>normalMap</code>, <code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code> and <code>emissiveMap</code>. Each slot uses its material sampling settings and accepts one sampler. Inlay rejects unknown uniform and texture bindings.</p>
+<p>Inlay embeds the unlit, metallic-roughness and shadow-depth SiSL shaders in the DLL. Default materials work without shader assets. Use the same bindings in custom SiSL files. Declare only the inputs you need.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>SiSL declaration</th>
+<th>What Inlay supplies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uniform textureCube surfaceCubemap;</code></td>
+<td>The six material faces. Sample with a local direction.</td>
+</tr>
+<tr>
+<td><code>uniform bool hasTexture2D;</code>, <code>uniform bool hasCubemap;</code></td>
+<td>Whether each base image is bound.</td>
+</tr>
+<tr>
+<td><code>uniform bool hasNormalMap;</code></td>
+<td>Presence of the normal map. Use <code>hasMetallicMap</code>, <code>hasRoughnessMap</code>, <code>hasOcclusionMap</code> and <code>hasEmissiveMap</code> for the other slots.</td>
+</tr>
+<tr>
+<td><code>uniform int sceneLightCount;</code></td>
+<td>Number of scene lights. Zero means an empty scene. A negative count selects the renderer’s fallback light.</td>
+</tr>
+<tr>
+<td><code>uniform bool receiveShadows;</code></td>
+<td>Whether this draw receives the prepared scene shadows.</td>
+</tr>
+<tr>
+<td><code>uniform texture2DArray shadowMaps;</code></td>
+<td>Depth layers. Use <code>textureSize</code> and <code>texelFetch</code> with a sampler and integer mip <code>0i</code>.</td>
+</tr>
+</tbody>
+</table></div>
+<p>To read the dynamic light buffer, place these declarations inside your stage. The name <code>lights</code>, slot, field types and field order must match. Each record occupies 144 bytes.</p>
+<pre><code class="language-sisl">struct SceneLight {
+    vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
+    vec4 directionRange;  // xyz travel direction, w range
+    vec4 colorIntensity;  // rgb linear color, w intensity
+    vec4 spotCosines;     // xy inner and outer cosine
+    vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
+    mat4 shadowMatrix;
+}
+storage readonly SceneLight lights[] binding(0);
+uniform int sceneLightCount;
+</code></pre>
+<p>Iterate with <code>for (let i = 0i; i &lt; sceneLightCount; ++i)</code>. For shadow data, check <code>receiveShadows</code> and skip a zero <code>lights[i].shadowSettings.x</code>. A positive value identifies one projected layer. A negative value identifies six consecutive faces in +X, −X, +Y, −Y, +Z, −Z order. Start at <code>int(abs(layer)) - 1i</code>. Six-face projections use light-relative coordinates rotated into the chosen face.</p>
+<p>Legacy light arrays (<code>sceneLightPositionType</code>, <code>sceneLightDirectionRange</code>, <code>sceneLightColorIntensity</code>, <code>sceneLightSpotCosines</code>, <code>shadowSettings</code> and <code>shadowMatrices</code>) support up to 16 entries. They limit the active count to the shortest active array. The legacy directional path uses <code>directionalShadowMap</code>, <code>shadowViewProjection</code> and <code>shadowLightIndex</code>. Use the storage buffer for larger scenes.</p>
+<p>Windows enables disk caching by default in <code>.shader-cache/</code> next to <code>assets/</code>. SiSL entries use the <code>.sislc</code> extension. Inlay fingerprints both stage sources, including embedded sources for built-ins. A valid hit restores the program and its bindings, skipping SiSL parsing, validation, translation and driver compilation. An edit, GPU or driver change, or damaged binary causes a rebuild. A successful rebuild replaces the previous version of that shader. The first run after this cache format upgrade recompiles older entries.</p>
+<p>Inlay removes entries unused for 30 days and evicts older programs to keep the cache within 256 entries and 128 MiB. Locked files may delay cleanup. The switch controls disk reads, writes and cleanup for subsequent loads and reloads across the process. Live program sharing still applies. You can delete the folder with the application closed.</p>
+<p>After creating a window, assign the sample to a mesh.</p>
+<pre><code class="language-cpp">Shader::setCacheEnabled(false); // Optional. Omit to use the disk cache.
+auto shader = Shader::load(&quot;shaders/surface.sisl&quot;);
+mesh.material.shader = shader;
+mesh.material.texture2D.image = Texture::load2D(&quot;TextTexture.jpg&quot;);
+bool enabled = Shader::cacheEnabled();
+bool restored = shader.loadedFromCache();
+</code></pre>
+<h4 id="custom-glsl-programs">Custom GLSL programs</h4>
+<pre><code class="language-cpp">ShaderCompiler shaders;
+wall.material.shader = shaders.registerShader(&quot;shaders/example.inlay&quot;);
+// Switch back later without losing the image.
+wall.material.shader = ShaderCompiler::builtin2D();
+</code></pre>
+<p><code>ShaderCompiler::builtin3D()</code> selects the lit 3D shader. <code>Shader::valid()</code> reports whether a handle references a compiled program. A compiler caches successful registrations by resolved path. Use <code>wall.material.shader.reload();</code> on a file-backed shader or <code>shaders.reloadShader("shaders/example.inlay");</code> on its compiler. Reload on the main thread with a current window. Successful reload updates every copy of that program. Failures throw and preserve the previous program, including when switching between graphics and compute. The compiler registers an uncached path on first use.</p>
+<p>A graphics <code>.inlay</code> file needs exactly one <code>#stage vertex</code> and one <code>#stage fragment</code>. Add one optional <code>#stage geometry</code> using <code>layout(triangles) in;</code>. A compute file contains only <code>#stage compute</code>. Use each marker on its own line. Each section has its own GLSL source and version directive. Blank lines and <code>//</code> comments may precede the first stage. Existing GLSL 330 graphics shaders still work. Use GLSL 430 for compute and shader storage. Errors identify the asset and the offending section or link step.</p>
+<p>Save this graphics program as <code>assets/shaders/example.inlay</code>. The middle stage forwards one triangle. Remove that entire stage for a two-stage program with the same output.</p>
+<pre><code class="language-glsl">#stage vertex
+#version 430 core
+layout(location = 0) in vec3 position;
+uniform mat4 model, viewProjection;
+void main() {
+    gl_Position = viewProjection * model * vec4(position, 1.0);
+}
+
+#stage geometry
+#version 430 core
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+void main() {
+    for (int i = 0; i &lt; 3; ++i) {
+        gl_Position = gl_in[i].gl_Position;
+        EmitVertex();
+    }
+    EndPrimitive();
+}
+
+#stage fragment
+#version 430 core
+struct Material { vec3 baseColor; };
+uniform Material material;
+out vec4 fragmentColor;
+void main() {
+    fragmentColor = vec4(material.baseColor, 1.0);
+}
+</code></pre>
+<p>Save this compute example as <code>assets/shaders/double.inlay</code>.</p>
+<pre><code class="language-glsl">#stage compute
+#version 430 core
+layout(local_size_x = 8) in;
+layout(std430, binding = 1) buffer Data { float values[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i &lt; values.length()) values[i] *= 2.0;
+}
+</code></pre>
+<p>Dispatch takes a nonempty array of floats and optional <strong>workgroup counts</strong> X, Y, Z, each defaulting to 1. One group above runs eight invocations. For larger arrays round the group count up and guard the last group. Keep accesses in bounds and use only the provided buffer. Dispatch waits for GPU readback and returns a fresh array. Prefer setup or occasional batch work over per-object dispatches. Only graphics programs can be assigned to materials. Create a window before loading programs.</p>
+<pre><code class="language-cpp">auto program = Shader::load(&quot;shaders/double.inlay&quot;);
+if (program.isCompute()) {
+    const auto doubled = program.dispatch({1.0f, 2.0f, 3.0f});  // 2, 4, 6
+}
+</code></pre>
+<p><code>Shader::load(path)</code> returns a managed program. Use a persistent <code>ShaderCompiler</code> for path caching. <code>hasGeometry()</code> identifies the optional geometry stage. Set <code>wall.material.shader</code> to your graphics program. An invalid stage combination or incompatible link throws with the asset path.</p>
+<h4 id="shader-contract">Shader contract</h4>
+<p>The renderer uploads one shader storage buffer per scene. Each record is 144 bytes. The GPU's maximum shader storage block size limits the count and an oversized scene fails on draw. Every additional light adds shading work. Turn off shadows on decorative lights.</p>
+<p>Custom GLSL 430 graphics shaders can read the same data. Keep the block name, layout and field order exactly as shown.</p>
+<pre><code class="language-glsl">struct SceneLight {
+    vec4 positionType;    // xyz position, w directional 0, point 1, spot 2
+    vec4 directionRange;  // xyz travel direction, w range
+    vec4 colorIntensity;  // rgb linear color, w intensity
+    vec4 spotCosines;     // xy inner and outer cosine
+    vec4 shadowSettings;  // signed layer, strength, depth bias, filter radius
+    mat4 shadowMatrix;
+};
+layout(std430, binding = 0) readonly buffer SceneLights { SceneLight lights[]; };
+uniform int sceneLightCount;
+uniform vec3 sceneAmbientColor;
+uniform bool receiveShadows;
+uniform sampler2DArray shadowMaps;
+</code></pre>
+<p>Iterate from 0 up to but excluding <code>sceneLightCount</code>. A negative count selects fallback lighting. An empty scene has count zero. Only sample shadows when <code>receiveShadows</code> is true and the layer is nonzero. Positive layers select a single view, negative layers select six faces. The first texture layer is <code>int(abs(layer)) - 1</code>. Legacy uniform arrays still work with the count limited to the smallest active array, at most 16.</p>
+<p>Declare only the inputs you use. Match the attribute locations and the exact uniform names and types below. The engine supplies their values on each draw.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>GLSL type</th>
+<th>Name or location</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vec3</code> vertex inputs</td>
+<td>Location 0 for position, 1 for normal</td>
+</tr>
+<tr>
+<td><code>vec2</code> vertex input</td>
+<td>Location 2 for texture coordinates</td>
+</tr>
+<tr>
+<td><code>mat4</code></td>
+<td><code>model</code>, <code>viewProjection</code></td>
+</tr>
+<tr>
+<td><code>mat3</code></td>
+<td><code>normalMatrix</code></td>
+</tr>
+<tr>
+<td><code>vec3</code></td>
+<td><code>cameraPosition</code>, <code>lightDirection</code>, <code>lightColor</code>, <code>lightAmbientColor</code></td>
+</tr>
+<tr>
+<td><code>vec3</code> material fields</td>
+<td><code>material.baseColor</code>, <code>material.ambientColor</code>, <code>material.diffuseColor</code>, <code>material.specularColor</code>, <code>material.emissiveColor</code></td>
+</tr>
+<tr>
+<td><code>float</code> material fields</td>
+<td><code>material.shininess</code>, <code>material.opacity</code>, <code>material.alphaCutoff</code>, <code>material.metallic</code>, <code>material.roughness</code>, <code>material.ambientOcclusion</code>, <code>material.emissiveStrength</code>, <code>material.normalScale</code></td>
+</tr>
+<tr>
+<td><code>sampler2D</code></td>
+<td><code>normalMap</code>, <code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code>, <code>emissiveMap</code> on units 4 through 8</td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>hasNormalMap</code>, <code>hasMetallicMap</code>, <code>hasRoughnessMap</code>, <code>hasOcclusionMap</code>, <code>hasEmissiveMap</code></td>
+</tr>
+<tr>
+<td><code>vec2</code></td>
+<td><code>uvOffset</code>, <code>uvScale</code></td>
+</tr>
+<tr>
+<td><code>sampler2D</code>, <code>samplerCube</code></td>
+<td><code>surfaceTexture</code>, <code>surfaceCubemap</code>, respectively</td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>hasTexture2D</code>, <code>hasCubemap</code></td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td><code>sceneLightCount</code>. A negative value indicates a draw without a scene lighting collection.</td>
+</tr>
+<tr>
+<td><code>vec3</code></td>
+<td><code>sceneAmbientColor</code></td>
+</tr>
+<tr>
+<td><code>vec4[16]</code></td>
+<td><code>sceneLightPositionType</code>. World position in XYZ, type in W (0 directional, 1 point, 2 spot).</td>
+</tr>
+<tr>
+<td><code>vec4[16]</code></td>
+<td><code>sceneLightDirectionRange</code>. World-space travel direction in XYZ, range in W.</td>
+</tr>
+<tr>
+<td><code>vec4[16]</code></td>
+<td><code>sceneLightColorIntensity</code>. RGB color in XYZ, intensity in W.</td>
+</tr>
+<tr>
+<td><code>vec4[16]</code></td>
+<td><code>sceneLightSpotCosines</code>. Cosines of the inner and outer half angles in X and Y.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Custom shaders opt into scene lighting by declaring and using these uniforms. Iterate over indices below <code>sceneLightCount</code>. A count of zero or less means there are no scene array entries to read. The legacy <code>lightDirection</code>, <code>lightColor</code>, and <code>lightAmbientColor</code> still carry the mesh's fallback values.</p>
+<p>For legacy multi-light receivers, declare <code>sampler2DArray shadowMaps</code> (unit 3), <code>mat4 shadowMatrices[16]</code> and <code>vec4 shadowSettings[16]</code>. The settings store a signed layer number, strength, bias and radius. Zero in X disables shadows. A positive X selects layer <code>int(x) - 1</code> and a world-to-clip matrix. A negative X selects six consecutive layers starting at <code>int(-x) - 1</code> in +X, −X, +Y, −Y, +Z, −Z order. Rotate the light-relative position into the dominant cube face before applying its projection matrix. Divide clip XYZ by W and remap to [0, 1] before comparing depth. The built-in 3D shader handles all of this automatically.</p>
+<p>For the first participating directional light, older custom receivers can also declare <code>int shadowLightIndex</code>, <code>mat4 shadowViewProjection</code>, and <code>sampler2D directionalShadowMap</code>. An index of −1 disables lookup. Otherwise, the index selects the occluded scene light. Transform the world position by the orthographic shadow view-projection matrix, remap clip coordinates from [−1, 1] to [0, 1], and compare the remapped Z with the map's stored depth. Coordinates outside that volume are lit. The shadow sampler uses texture unit 2.</p>
+<p>In the vertex stage use <code>viewProjection * model * vec4(position, 1.0)</code> for clip position. Pass <code>uvOffset + texCoord * uvScale</code> to the fragment stage. A custom shader must actually sample the image, for example with <code>hasTexture2D ? texture(surfaceTexture, surfaceUV) : vec4(1.0)</code>. Declare the material as a uniform struct named <code>material</code> as in the example.</p>
+<p>Malformed sections, missing files, compilation and link failures raise exceptions. Keep the first scene's error handler to see the filename and any available line number or driver log.</p>
+<h3 id="transforms">Transforms</h3>
+<pre><code class="language-cpp">wall.transform.position = {0.5f, 0.0f, -1.0f};
+wall.transform.rotation = Math::fromEulerDegrees({0.0f, 30.0f, 0.0f});
+wall.transform.scale = {1.5f, 1.5f, 1.0f};
+Vector angles = Math::toEulerDegrees(wall.transform.rotation);
+</code></pre>
+<p><code>Transform{}</code> starts at the origin with identity rotation and unit scale. <code>matrix()</code> applies local scale, then rotation, then translation. Use nonzero scale on every axis for viewers and lit meshes. To reset an object, assign <code>Transform{}</code> to its <code>transform</code>.</p>
+<ul>
+<li><code>Vector2</code> stores float X and Y. <code>Vector</code> (also <code>Vector3</code>) adds Z. A <code>Vector2</code> converts to <code>Vector</code> with Z zero. Use <code>to3D(z)</code>, <code>to2D()</code> or <code>toGlm()</code> for explicit conversions. A two-component scale assigned to a <code>Vector</code> sets Z to zero, so spell out all three scale components.</li>
+<li><code>Quaternion</code> uses W, X, Y, Z order. Euler vectors require explicit conversion. <code>fromEulerDegrees</code> applies X, then Y, then Z. <code>toEulerDegrees</code> gives an equivalent set of angles, choosing Z zero at gimbal lock.</li>
+<li><code>Math::add</code>, <code>multiply</code> by a scalar, <code>dot</code>, <code>length</code> and <code>normalize</code> support both vector sizes. <code>cross</code> takes 3D vectors. Normalizing a zero or nonfinite vector or quaternion throws.</li>
+<li><code>Math::rotate</code> takes a 2D vector and counterclockwise degrees, or a 3D vector and quaternion. <code>Math::compose(left, right)</code> applies the right rotation first.</li>
+<li><code>Math::radians</code>, <code>degrees</code>, <code>sin</code>, <code>cos</code> and <code>sqrt</code> use floats. Sine and cosine take radians.</li>
+</ul>
+<h3 id="viewers">Viewers</h3>
+<p>A <code>Viewer</code> has a world <code>transform</code> and a <code>projection</code> matrix, initially identity. It looks along local −Z with +Y up. The first viewer activates automatically. <code>camera.activate()</code> or <code>Viewer::activate(camera)</code> replaces the global selection for every window. <code>Viewer::active()</code> returns a non-owning pointer. Deactivating or destroying the active viewer clears the selection.</p>
+<p>For perspective, include <code>&lt;glm/gtc/matrix_transform.hpp&gt;</code> and update the projection after a successful <code>beginFrame()</code>.</p>
+<pre><code class="language-cpp">const auto pixels = window.pixelSize();
+camera.projection = glm::perspective(
+    Math::radians(45.0f), Viewport::aspectRatio(pixels.x, pixels.y), 0.1f, 100.0f);
+</code></pre>
+<p><code>Viewport::orthographic(width, height, halfExtent, nearPlane, farPlane)</code> centers the view and applies the half extent to the shorter axis. Both viewport helpers require positive pixel dimensions. <code>viewMatrix()</code> inverts the camera transform, and <code>viewProjectionMatrix()</code> multiplies projection by view.</p>
+<p><code>wall.draw()</code> uses the active viewer. With none active it uses identity and a lighting camera position of (0, 0, 5). Use <code>wall.draw(camera.viewProjectionMatrix(), camera.transform.position.toGlm())</code> to override the viewer for one draw.</p>
+<h3 id="windows">Windows</h3>
+<p><code>Window(title, width, height, flags)</code> defaults to 800 × 600 and <code>WindowFlags::Resizable</code>. Combine <code>Resizable</code>, <code>Borderless</code>, <code>Hidden</code>, <code>Fullscreen</code> and <code>AlwaysOnTop</code> with <code>|</code>, or use <code>WindowFlags::None</code>. <code>editFlags</code> replaces the entire mask. A platform error can leave earlier changes applied.</p>
+<pre><code class="language-cpp">Window preview(&quot;Preview&quot;, 640, 480, WindowFlags::Resizable | WindowFlags::Hidden);
+preview.editFlags(preview.flags() &amp; ~WindowFlags::Hidden);
+</code></pre>
+<p>Poll once, update once, then repeat the draw block for each target. <code>beginFrame()</code> selects the target, updates the viewport and clears to soft blue by default. Pass a custom RGBA clear color if desired. It returns false for closed, hidden, minimized or zero-size windows. <code>present()</code> swaps buffers. To select a target without clearing use <code>preview.select()</code> or <code>Window::select(preview)</code>.</p>
+<p><code>window.setVSync(true)</code> selects the window and requests a swap interval of one. Pass <code>false</code> to request immediate swaps. The method returns <code>false</code> if the driver declines the request. Selecting a closed window throws <code>std::logic_error</code>.</p>
+<p><code>isOpen()</code> remains true for a hidden window. <code>close()</code> permanently retires that instance and releases its input. The close button closes the corresponding window, and application quit closes all windows. <code>id()</code> identifies a window in events and input queries.</p>
+<h3 id="input-and-events">Input and events</h3>
+<p>Call <code>EventBus::PollEvents()</code> once per frame, even with multiple windows. It returns true while at least one window remains open. <code>Window::pollEvents()</code> is an alias. Calling both clears the first poll's events and advances the clock twice.</p>
+<pre><code class="language-cpp">const auto id = window.id();
+if (Input::GetDown(KeyCode::MouseRight, id)) window.setRelativeMouseMode(true);
+if (Input::GetUp(KeyCode::MouseRight, id)) window.setRelativeMouseMode(false);
+if (Input::GetPressed(KeyCode::W, id))
+    camera.transform.position.z -= 3.0f * Engine::GetDeltaTimeF();
+
+const Vector2 motion = Input::GetMouseDelta(id);
+const int wheel = Input::GetMouseScroll(id);
+</code></pre>
+<ul>
+<li><code>GetDown</code> reports the press edge, <code>GetUp</code> the release edge and <code>GetPressed</code> the held state. Omit the window ID or use zero to combine windows. Keyboard codes refer to physical keys. See <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/SDK/include/event.hpp">event.hpp</a> for the complete list.</li>
+<li><code>GetMouseLeftDown</code>, <code>GetMouseMiddleDown</code>, <code>GetMouseRightDown</code>, <code>GetMouseBackDown</code> and <code>GetMouseForwardDown</code> are press shortcuts. Use <code>KeyCode::MouseRight</code> and the other mouse codes with the standard queries for holds and releases.</li>
+<li><code>GetMouseDelta</code> returns summed movement since the last poll. Relative mode hides the pointer and enables continuous motion. <code>GetMouseScroll</code> gives the sign of net vertical movement, −1, 0 or +1. Read <code>MouseWheel</code> events for fractional or horizontal scrolling.</li>
+</ul>
+<p>For individual events, <code>RetrieveResults()</code> returns a range in arrival order. Pass an <code>EventType</code> to filter. <code>RetrieveLatest()</code> accepts the same optional filter and returns a pointer or <code>nullptr</code>. <code>HasEvents(type)</code> tests presence. Reading events does not consume them.</p>
+<pre><code class="language-cpp">for (const auto&amp; event : EventBus::RetrieveResults(EventType::MouseWheel)) {
+    if (event.windowId == window.id())
+        std::cout &lt;&lt; event.x &lt;&lt; &quot;, &quot; &lt;&lt; event.y &lt;&lt; '\n';
+}
+</code></pre>
+<p>Events include <code>type</code>, <code>windowId</code> and <code>timestampNanoseconds</code>. Keyboard and button events carry <code>key</code>, with <code>repeat</code> for keyboard repeats. Window events can carry position or size in <code>data1</code> and <code>data2</code>. Mouse events use <code>x</code>, <code>y</code>, <code>deltaX</code> and <code>deltaY</code>. Enable <code>window.setTextInput(true)</code> for UTF-8 <code>TextInput</code> events in <code>event.text</code>.</p>
+<p>Copy an <code>Event</code> if you need it after the next poll. Ranges and pointers expire at that poll or <code>EventBus::Reset()</code>, which also clears held input. Focus loss, hiding and minimizing release held controls.</p>
+<h3 id="time">Time</h3>
+<p><code>Engine::GetDeltaTime()</code> returns elapsed seconds as a double. <code>Engine::GetDeltaTimeF()</code> returns the same value as a float. All windows share the sample, and the first poll returns zero elapsed time. Multiply movement speed by this interval for frame-independent motion. Mouse delta already measures movement over the interval.</p>
+<p>For an independent timer, keep a <code>FrameClock</code> and call <code>tick()</code> when that system updates. <code>deltaTime()</code> reads the latest sample. The first tick after creation or <code>reset()</code> returns zero.</p>
+<h3 id="physics-world">Physics world</h3>
+<p>Include <code>Inlay.hpp</code> and keep a <code>PhysicsWorld</code> alive across frames. Use each world on a single thread. The engine DLL contains the solver. Include the bundled Jolt license with redistributed builds.</p>
+<pre><code class="language-cpp">PhysicsWorld world;
+PhysicsObject floor(Collision{Collisions::AABB{{-5, -1, -5}, {5, 0, 5}}}, 0, 0.6f);
+PhysicsObject cube(Collision{Collisions::OBB{{}, Vector(0.5f), {}}}, 1, 0.6f);
+cube.lockRotationX = cube.lockRotationZ = true;
+cube.angularVelocity = {0, 5, 0};
+cube.friction = 0.8f;
+cube.transform.position = {0, 3, 0};
+const auto ground = world.addBody(floor);
+const auto id = world.addBody(cube);
+
+// In the update loop, with a unit cube mesh and &lt;algorithm&gt; included
+world.step(std::min(Engine::GetDeltaTimeF(), 0.1f));
+mesh.transform = world.body(id).transform;
+const bool landed = world.hadContact(id, ground);
+</code></pre>
+<p>The world copies each body. Zero mass creates a static collider. Dynamic bodies use gravity of −9.81 scene units/s² along Y. Spheres, capsules and oriented boxes rotate freely by default. AABBs stay axis-aligned. Set <code>lockRotationX</code>, <code>lockRotationY</code> or <code>lockRotationZ</code> to true before adding a body to block spin about those world axes. Locks constrain angular velocity and collision impulses. Set all three to keep the initial orientation.</p>
+<p><code>angularVelocity</code> uses world radians per second, initially zero. <code>friction</code> defaults to 0.5 and accepts finite nonnegative values. Contacts use the geometric mean of both surfaces, so zero on either surface permits frictionless sliding. These settings apply to simulation. Standalone pair responses retain their linear, frictionless behavior.</p>
+<p>A gravity factor of zero lets the player fly. Restitution uses the lower value of each pair. Set it on both surfaces to get a bounce. Simulation requires positive radii and box dimensions. The standalone queries also accept zero dimensions.</p>
+<p>Step once per update with elapsed seconds in [0, 1]. Inlay subdivides the interval into steps of at most 1/120 second. The solver handles collision response automatically. Each world accepts up to 1024 bodies and reports an error if it runs out of body or contact capacity. IDs belong to one world and expire on removal. The textured cube tumbles freely. The orange crate slides and spins around Y with X and Z locked. Press <strong>Space</strong> to replay or <strong>G</strong> to toggle crate friction between 0.8 and 0 and restart the comparison.</p>
+<p><code>addBody(object, gravityFactor)</code> defaults to a factor of 1. <code>body(id)</code> returns a detached PhysicsObject snapshot. Use <code>setVelocity(id, velocity)</code> or <code>resetBody(id, position, velocity)</code> on dynamic bodies. Reset restores the registered orientation and clears spin. Omitting the reset velocity also clears linear motion. Use <code>world.setAngularVelocity(id, {0, 5, 0})</code> to restart spin or <code>world.setFriction(id, 0.8f)</code> to change grip on either a static or dynamic body. Read the current orientation from <code>world.body(id).transform.rotation</code> and spin from <code>world.body(id).angularVelocity</code>. <code>hadContact(a, b)</code> reads the last solver substep. Sleeping pairs can disappear from this contact cache. Use <code>Collision::overlaps</code> for a geometric test. <code>removeBody(id)</code> returns false for an unknown ID. Other ID lookups throw.</p>
+<h3 id="primitive-collision-checks">Primitive collision checks</h3>
+<p>Include <code>Collisions.hpp</code> and pass two shapes in the same coordinate space. A check returns <code>true</code> when the shapes overlap or touch. It can run before a window exists and only reads its inputs.</p>
+<pre><code class="language-cpp">#include &quot;Collisions.hpp&quot;
+
+const Collisions::AABB wall{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+const Collisions::OBB crate{{1.25f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, Quaternion{}};
+const bool touching = Collisions::checkAABBAgainstOBB(wall, crate);
+</code></pre>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Fields in aggregate order</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Sphere</code></td>
+<td>Center and radius</td>
+</tr>
+<tr>
+<td><code>AABB</code></td>
+<td>Component-wise minimum and maximum corners</td>
+</tr>
+<tr>
+<td><code>OBB</code></td>
+<td>Center, local half extents and a quaternion that rotates the local axes into world space</td>
+</tr>
+<tr>
+<td><code>Capsule</code></td>
+<td>Start and end cap centers and radius</td>
+</tr>
+</tbody>
+</table></div>
+<p>All ten pairings have a named check in <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/SDK/include/Collisions.hpp">Collisions.hpp</a>. For mixed shapes, pass them in the order named by the function. Zero dimensions are valid, and coincident capsule endpoints describe a sphere. Checks normalize finite nonzero OBB quaternions and throw <code>std::invalid_argument</code> for nonfinite values, negative dimensions, inverted AABB bounds or a zero quaternion. The result is an overlap boolean for the supplied positions. It does not resolve contact or check motion between positions.</p>
+<h3 id="colliders-and-physics-objects">Colliders and physics objects</h3>
+<p><code>Collision</code> owns one of the four primitives by value. Use <code>type()</code> to read its <code>CollisionType</code>, <code>overlaps(other)</code> for a boolean, and <code>contact(other)</code> for an optional world-space normal and penetration depth. Both methods accept transforms for the caller and the other collider, with identity defaults. The normal points in the direction the caller can move to separate, and touching produces a depth of zero.</p>
+<p>A collider's coordinates are local to its object. AABBs use translation and per-axis scale while remaining axis-aligned. Spheres, OBBs, and capsules use translation, rotation, and uniform scale. Collider scales must be finite and nonnegative. Set OBB half extents directly when you need different dimensions along different axes. A contact may choose any valid separation direction when several are equivalent.</p>
+<p><code>PhysicsObject</code> owns a collider, a transform, linear velocity, mass, inverse mass, and restitution. Set mass with <code>setMass()</code> to update its reciprocal. A zero mass is immovable. Restitution ranges from 0 (remove the approaching normal velocity) to 1 (elastic response), and the lower of the two values governs the pair. The result splits position correction and velocity changes by inverse mass.</p>
+<pre><code class="language-cpp">#include &quot;PhysicsObject.hpp&quot;
+#include &quot;util.hpp&quot;
+
+PhysicsObject player(Collision{Collisions::Capsule{{0, -0.45f, 0}, {0, 0.45f, 0}, 0.28f}});
+PhysicsObject wall(Collision{Collisions::AABB{Vector(-0.5f), Vector(0.5f)}}, 0.0f);
+player.transform.position = {0.0f, 0.0f, 0.65f};
+player.velocity = {0.0f, 0.0f, -3.0f};
+
+if (const auto hit = player.testCollision(wall)) {
+    player.transform.position = Math::add(player.transform.position, hit-&gt;first.positionCorrection);
+    player.velocity = Math::add(player.velocity, hit-&gt;first.velocityChange);
+}
+</code></pre>
+<p><code>testCollision()</code> leaves both objects untouched. Apply <code>first</code> to the caller and <code>second</code> to the argument when you want both bodies to respond. A renderer can use the resulting transform by assignment in scene code. This is discrete, frictionless, pairwise response. Scene code owns movement, timestep management, and application of the result.</p></div>
+    </article></main>
+    <footer><span>Inlay Documentation</span><a href="https://github.com/CARCADM/Inlay/releases/latest">Releases ↗</a><a href="https://github.com/CARCADM/Inlay">Source ↗</a></footer>
+</body>
+</html>

@@ -1,0 +1,7 @@
+vertex outputPass {
+    in vec3 position;
+    out vec2 uv;
+    out vec4 clipPosition;
+    uv = position.xy * 0.5 + vec2(0.5);
+    clipPosition = vec4(position, 1);
+}

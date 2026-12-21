@@ -36,7 +36,7 @@ function Lighting.Start()
     Renderer.setShadowBounds({minimum = {-6, -4, -2}, maximum = {6, 4, 3}, layerBudget = 1})
     Renderer.addLight({type = "directional", rotation = {-22, 28, 0}, intensity = 2.4})
     GameObject.create("cube", {
-        position = {0, 0, -1}, scale = {13, 9, 0.1}, color = {0.034, 0.051, 0.085},
+        position = {0, 0, -1}, scale = {8.4, 4.45, 0.1}, color = {0.034, 0.051, 0.085},
         roughness = 0.95, castShadows = false
     })
 

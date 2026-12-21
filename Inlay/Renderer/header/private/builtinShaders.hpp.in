@@ -6,6 +6,10 @@
 
 namespace builtinShaders {
 
+inline const std::string outputVertex = R"SISL(@outputVertex@)SISL";
+inline const std::string bloomFragment = R"SISL(@bloomFragment@)SISL";
+inline const std::string outputFragment = R"SISL(@outputFragment@)SISL";
+
 inline const std::string unlitVertex = R"SISL(@unlitVertex@)SISL";
 inline const std::string litVertex = R"SISL(@litVertex@)SISL";
 inline const std::string unlitFragment = R"SISL(@unlitFragment@)SISL";

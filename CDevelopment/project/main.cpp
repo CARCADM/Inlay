@@ -67,6 +67,7 @@ void runScene()
                       960, 640, WindowFlags::Resizable);
     Core::setBackfaceCulling(true);
 
+    loadPlaygroundSky();
     FlyCamera camera;
     camera.viewer.transform.rotation = Math::fromEulerDegrees({camera.pitch, camera.yaw, 0.0f});
     camera.viewer.activate();

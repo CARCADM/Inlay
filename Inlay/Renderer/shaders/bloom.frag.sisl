@@ -1,0 +1,23 @@
+fragment outputPass {
+    in vec2 uv;
+    uniform texture2D surfaceTexture;
+    uniform sampler imageSampler;
+    uniform vec2 stepUV;
+    uniform float threshold;
+    out vec4 fragmentColor;
+
+    fn vec3 tap(vec2 coord) {
+        let rgb = max(sample(surfaceTexture, imageSampler, coord).rgb, 0);
+        if (threshold <= 0) { return rgb; }
+        let luminance = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+        return rgb * max(1 - threshold / max(luminance, 0.000001), 0);
+    }
+
+    // Separable Gaussian. Threshold only on the horizontal pass.
+    let rgb = tap(uv) * 0.227027;
+    rgb += (tap(uv + stepUV) + tap(uv - stepUV)) * 0.1945946;
+    rgb += (tap(uv + stepUV * 2) + tap(uv - stepUV * 2)) * 0.1216216;
+    rgb += (tap(uv + stepUV * 3) + tap(uv - stepUV * 3)) * 0.054054;
+    rgb += (tap(uv + stepUV * 4) + tap(uv - stepUV * 4)) * 0.0162162;
+    fragmentColor = vec4(rgb, 1);
+}
