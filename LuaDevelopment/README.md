@@ -6,4 +6,4 @@ Lua is the primary way to write games in Inlay. On Windows, edit `project/Main.l
 
 ## License
 
-The first-party kit files and prebuilt Inlay runtime are distributed under the MIT License. The engine source and its SDK headers are available under MPL 2.0. Third-party components retain their own licenses in `Runtime/Licenses/`. [MIT License](LICENSE) · [Inlay source](https://github.com/CARCADM/Atlas) · [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/)
+The first-party kit files and prebuilt Inlay runtime are distributed under the MIT License. The engine source and its SDK headers are available under MPL 2.0. Third-party components retain their own licenses in `Runtime/Licenses/`. [MIT License](LICENSE) · [Inlay source](https://github.com/CARCADM/Inlay) · [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/)

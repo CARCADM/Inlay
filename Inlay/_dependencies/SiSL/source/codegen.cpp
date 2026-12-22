@@ -2,6 +2,7 @@
 
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "private/checkedStage.hpp"
 #include "private/types.hpp"
 #include "semantic.hpp"
 #include "sisl.hpp"
@@ -147,10 +148,12 @@ Fields varyings(const Shader& stage)
 
 class Generator {
 public:
-    Generator(const Shader& shader, Target target)
+    Generator(const Shader& shader, Target target, const detail::Analysis& analysis)
         : shader_(shader), target_(target), hlsl_(target == Target::Hlsl),
-          vertex_(shader.stage == Stage::Vertex), analysis_(detail::analyze(shader))
+          vertex_(shader.stage == Stage::Vertex), analysis_(analysis)
     {
+        if (target != Target::Glsl && target != Target::Glsl430 && target != Target::Hlsl)
+            throw std::invalid_argument("unknown shader target");
     }
 
     StageSource emit(const Shader* vertex)
@@ -677,7 +680,7 @@ private:
     std::vector<Binding> bindings_;
     bool hlsl_;
     bool vertex_;
-    detail::Analysis analysis_;
+    const detail::Analysis& analysis_;
     std::map<std::string, std::string> names_;
     Fields attributes_;
     Fields colors_;
@@ -703,12 +706,15 @@ private:
 
 } // namespace
 
+StageSource detail::emitStage(const CheckedStage& stage, Target target, const Shader* vertex)
+{
+    return Generator(stage.shader, target, stage.analysis).emit(vertex);
+}
+
 StageSource generateStage(const Shader& shader, Target target, const Shader* vertex)
 {
-    if (target != Target::Glsl && target != Target::Glsl430 && target != Target::Hlsl) {
-        throw std::invalid_argument("unknown shader target");
-    }
-    Generator generator(shader, target);
+    const auto analysis = detail::analyze(shader);
+    Generator generator(shader, target, analysis);
     if (vertex) {
         if (shader.stage != Stage::Fragment || vertex->stage != Stage::Vertex) {
             throw std::invalid_argument("only fragment generation accepts a vertex partner");

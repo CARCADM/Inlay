@@ -39,7 +39,7 @@ class InlaySDK(unittest.TestCase):
         expected = re.findall(r"^function (\w+\.\w+)\(", definitions, re.MULTILINE)
         self.assertEqual(len(set(expected)), len(expected))
         tables = sorted({name.split(".")[0] for name in expected})
-        self.assertEqual(tables, ["Core", "Engine", "EventBus", "GPUResourceManager", "GameObject", "Input", "Math", "Physics", "Renderer", "Shader", "Window"])
+        self.assertEqual(tables, ["Core", "Engine", "Entity", "EventBus", "GPUResourceManager", "Input", "Math", "Physics", "Renderer", "Shader", "Window"])
         script = """
             for _, name in ipairs(%s) do
                 for method, fn in pairs(_G[name]) do
@@ -86,7 +86,7 @@ class InlaySDK(unittest.TestCase):
             function scene.Start()
                 local file = Shader.load("tile.sisl")
                 print(Shader.loadedFromCache(file) and "cache hit" or "cache miss")
-                GameObject.create("cube", {shader=file, texture="tile.ppm"})
+                Entity.create("cube", {shader=file, texture="tile.ppm"})
             end
             local frame = 0
             function scene.Update()
@@ -236,9 +236,9 @@ class InlaySDK(unittest.TestCase):
                     faces[name] = "face.ppm"
                 end
                 local path = Shader.load("surface.sisl")
-                GameObject.create("cube", {shader=path, cubemap=faces, alphaCutoff=0.5})
-                GameObject.create("triangle", {cubemap=faces})
-                GameObject.create("cube", {position={0,0,-1}})
+                Entity.create("cube", {shader=path, cubemap=faces, alphaCutoff=0.5})
+                Entity.create("triangle", {cubemap=faces})
+                Entity.create("cube", {position={0,0,-1}})
             end
             function scene.Update()
                 frame = frame + 1
@@ -263,6 +263,205 @@ class InlaySDK(unittest.TestCase):
         packaged = self.root / "Builds" / self.project.name / "Test Scene.exe"
         self.assertIn("scene bindings passed", self.run_command(packaged))
 
+    def test_static_model(self):
+        models = self.project / "assets" / "art"
+        models.mkdir()
+        (models / "tile.obj").write_text("""
+o tile
+v -1 -1 0
+v 1 -1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 0.5 1
+vn 0 0 1
+f 1/1/1 2/2/1 3/3/1
+""")
+        (models / "empty.obj").write_bytes(b"")
+        (models / "lines.obj").write_text("v 0 0 0\nv 1 1 0\nl 1 2\n")
+        (models / "invalid.obj").write_text("v 0 0 0\nf 1 2 3\n")
+        (self.project / "Main.lua").write_text("""
+            local scene, mesh, object, frames = {}, nil, nil, 0
+            function scene.Start()
+                for _, name in ipairs({"missing.obj", "empty.obj", "invalid.obj", "lines.obj",
+                                       "tile.fbx", "../../tile.obj"}) do
+                    local ok, message = pcall(Renderer.create, "model", {path="art/"..name})
+                    assert(not ok and message:find(name, 1, true), tostring(message))
+                end
+                local options = {path="art/tile.obj", color={1,0,0}}
+                mesh = Renderer.create("model", options)
+                object = Entity.create("model", options)
+                assert(Entity.bodyId(object) == nil)
+                Entity.setBody(object, {shape="obb", mass=0})
+                assert(Entity.bodyId(object))
+                Entity.removeBody(object)
+                GPUResourceManager.trimGeometryTo(0)
+            end
+            function scene.Update()
+                frames = frames + 1
+                Renderer.draw(mesh)
+                if frames == 2 then
+                    assert(GPUResourceManager.geometryCount() == 2)
+                    print("model passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("model passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        output = self.root / "Builds" / self.project.name
+        self.assertTrue((output / "Licenses/Assimp.txt").is_file())
+        self.assertIn("model passed", self.run_command(output / "Test Scene.exe"))
+
+    def test_numeric_boundaries(self):
+        (self.project / "Main.lua").write_text("""
+            local scene, tiny = {}
+            function scene.Start()
+                for _, pitch in ipairs({89.9999, -89.9999, 90, -90}) do
+                    local q = Math.fromEulerDegrees({37, pitch, 81})
+                    local roundTrip = Math.fromEulerDegrees(Math.toEulerDegrees(q))
+                    local a, b = Math.rotate({0,1,0}, q), Math.rotate({0,1,0}, roundTrip)
+                    for i = 1, 3 do assert(math.abs(a[i] - b[i]) < 1e-4) end
+                end
+                local a = {shape="sphere", position={1e8,0,0}, radius=0.25}
+                local b = {shape="sphere", position={1e8,0,0}, center={1,0,0}, radius=0.25}
+                assert(not Physics.overlaps(a, b) and not Physics.contact(a, b))
+                b.center[1] = 0.5
+                assert(Physics.overlaps(a, b))
+                local id = Physics.addBody({shape="sphere", velocity={1500,0,0}, gravityFactor=0})
+                local _, initial = Physics.bodyMotion(id)
+                Physics.setVelocity(id, {1500,0,0})
+                local _, updated = Physics.bodyMotion(id)
+                assert(initial[1] == updated[1] and initial[1] < 1500)
+                tiny = Renderer.create("cube", {scale={1e-5,1e-5,1e-5}, position={0,0,-2}})
+            end
+            function scene.Update()
+                Renderer.draw(tiny)
+                print("numeric checks passed")
+                Window.close()
+            end
+            return {window={width=128,height=128}, scripts={scene}}
+        """)
+        self.assertIn("numeric checks passed", self.run_command(LUA, self.project))
+
+    def test_bad_shader_sources(self):
+        assets = self.project / "assets"
+        (assets / "bad.inlay").write_bytes(
+            b"#stage compute\n#version 430 core\nlayout(local_size_x=1) in;\nvoid main() {}\x00garbage\n"
+        )
+        (assets / "bad.vert.sisl").write_text("""vertex v {
+            in vec3 position;
+            out vec4 clipPosition;
+            clipPosition = vec4(position, 1);
+        }""")
+        (assets / "bad.frag.sisl").write_text("""fragment f {
+            storage readonly vec4 values[] binding(2);
+            out vec4 color;
+            color = values[-1i];
+        }""")
+        (self.project / "Main.lua").write_text("""
+            local scene = {}
+            function scene.Start()
+                local function reject(file, reason)
+                    local ok, message = pcall(Shader.load, file)
+                    assert(not ok and message:find(reason, 1, true), tostring(message))
+                end
+                reject("bad.inlay", "null byte")
+                reject("bad.sisl", "index out of bounds")
+                print("shader errors passed")
+                Window.close()
+            end
+            return {window={width=128,height=128}, scripts={scene}}
+        """)
+        self.assertIn("shader errors passed", self.run_command(LUA, self.project))
+
+    def test_buffer_churn(self):
+        (self.project / "Main.lua").write_text("""
+            local scene, objects, frame = {}, {}, 0
+            function scene.Start()
+                for i = 1, 1000 do
+                    objects[i] = Entity.create("cube", {position={100,0,-2}})
+                end
+                GPUResourceManager.trimGeometryTo(0)
+            end
+            function scene.Update()
+                frame = frame + 1
+                Renderer.camera({fov=60, near=0.1, far=20})
+                if frame <= 12 then
+                    assert(GPUResourceManager.geometryCount() == 0)
+                    for i = 1, #objects do
+                        Entity.setVisible(objects[i], (i+frame)%3 ~= 0)
+                    end
+                    if frame == 12 then
+                        Entity.setVisible(objects[1], true)
+                        Entity.setTransform(objects[1], {position={0,0,-2}})
+                    end
+                else
+                    assert(GPUResourceManager.geometryCount() == 1)
+                    for i = #objects, 1, -1 do Entity.destroy(objects[i]) end
+                    assert(GPUResourceManager.geometryCount() == 0)
+                    print("buffer churn passed")
+                    Window.close()
+                end
+            end
+            return {window={width=128,height=128,vsync=false}, scripts={scene}}
+        """)
+        self.assertIn("buffer churn passed", self.run_command(LUA, self.project))
+
+    def test_sprite_sheet(self):
+        (self.project / "assets/grid.ppm").write_bytes(b"P6\n11 9\n255\n" + b"\xff\x00\x00" * 99)
+        (self.project / "Main.lua").write_text("""
+            local scene, sprite, other, elapsed = {}, nil, nil, 0
+            local R = Renderer
+            function scene.Start()
+                local opts = {texture="grid.ppm", spriteSheet={
+                    columns=2, rows=2, padding=1, spacing=1, frame=4
+                }}
+                sprite = Entity.create("rectangle",opts)
+                other = R.create("rectangle",opts)
+                assert(R.spriteFrame(sprite)==4)
+                R.stepSprite(sprite)
+                assert(R.spriteFrame(sprite)==1 and R.spriteFrame(other)==4)
+                R.backstepSprite(sprite)
+                assert(R.spriteFrame(sprite)==4)
+                R.setSpriteFrame(sprite,2)
+                Entity.updateMaterial(sprite,{opacity=0.9})
+                for _, grid in ipairs({{columns=0},{rows=-1},{padding=6},{spacing=-1},
+                                        {columns=2},{columns=1.5},{fps=-1},{frame=0}}) do
+                    assert(not pcall(R.updateMaterial,sprite,{spriteSheet=grid}))
+                end
+                assert(not pcall(R.setSpriteFrame,sprite,5))
+                assert(not pcall(R.setSpriteFrameRate,sprite,-1))
+                assert(R.spriteFrame(sprite)==2)
+                GPUResourceManager.unload(sprite)
+                R.stepSprite(sprite)
+                assert(not GPUResourceManager.isResident(sprite))
+                R.setSpriteFrameRate(sprite,12)
+            end
+            function scene.Update(dt)
+                elapsed = elapsed + dt
+                R.draw(other)
+                R.draw(other)
+                assert(R.spriteFrame(other)==4)
+                if R.spriteFrame(sprite)~=3 then
+                    local current = R.spriteFrame(sprite)
+                    R.setSpriteFrameRate(sprite,0)
+                    assert(R.spriteFrame(sprite)==current)
+                    R.updateMaterial(sprite,{spriteSheet=false})
+                    assert(not pcall(R.spriteFrame,sprite))
+                    print("sprite passed")
+                    Window.close()
+                end
+                assert(elapsed<4)
+            end
+            return {window={width=128,height=128},scripts={scene}}
+        """)
+        self.assertIn("sprite passed", self.run_command(LUA, self.project))
+        self.run_command(sys.executable, ROOT / "packager.py", self.project)
+        game = self.root / "Builds" / self.project.name / "Test Scene.exe"
+        self.assertIn("sprite passed", self.run_command(game))
+
     def test_occlusion_culling(self):
         (self.project / "assets/tile.ppm").write_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
         (self.project / "Main.lua").write_text("""
@@ -277,8 +476,8 @@ class InlaySDK(unittest.TestCase):
                 Core.setOcclusionCulling(true)
                 assert(Core.occlusionCulling())
                 -- Reverse registration order. Sorting must not reload the surface for alpha inspection.
-                hidden = GameObject.create("cube",{position={0,0,-5},texture="tile.ppm"})
-                wall = GameObject.create("cube",{position={0,0,-2},castShadows=false})
+                hidden = Entity.create("cube",{position={0,0,-5},texture="tile.ppm"})
+                wall = Entity.create("cube",{position={0,0,-2},castShadows=false})
                 panel = Renderer.create("rectangle",{position={0,0,-6},texture="tile.ppm"})
                 Renderer.setShadowBounds({minimum={-8,-8,-8},maximum={8,8,8},resolution=64})
                 gpu.trimGeometryTo(0)
@@ -300,19 +499,19 @@ class InlaySDK(unittest.TestCase):
                     pcall(Core.setMSAA,4)
                 elseif frame == 4 then
                     assert(unloaded(hidden)) -- Cached shadow layer needs no second upload.
-                    GameObject.updateMaterial(hidden,{alphaCutoff=0.5})
+                    Entity.updateMaterial(hidden,{alphaCutoff=0.5})
                 elseif frame == 5 then
                     assert(gpu.isResident(hidden,"geometry") and gpu.isResident(hidden))
-                    GameObject.updateMaterial(hidden,{castShadows=false,alphaCutoff=0})
+                    Entity.updateMaterial(hidden,{castShadows=false,alphaCutoff=0})
                     gpu.unload(hidden,"geometry")
                     gpu.trimTo(0)
                 elseif frame == 6 then
                     assert(unloaded(hidden))
-                    GameObject.setTransform(wall,{position={2,0,-2}})
+                    Entity.setTransform(wall,{position={2,0,-2}})
                 elseif frame == 7 then
                     assert(gpu.isResident(hidden,"geometry") and gpu.isResident(hidden))
-                    GameObject.setVisible(hidden,false)
-                    GameObject.setVisible(wall,false)
+                    Entity.setVisible(hidden,false)
+                    Entity.setVisible(wall,false)
                     gpu.trimTo(0)
                     Renderer.draw(wall,{position={0,0,-2}})
                     Renderer.draw(panel)
@@ -344,10 +543,10 @@ class InlaySDK(unittest.TestCase):
             end
             function scene.Start()
                 panel = Renderer.create("rectangle",{position={0,0,3},texture="tile.ppm"})
-                wall = GameObject.create("cube",{position={5,0,-3},texture="tile.ppm",castShadows=false})
-                far = GameObject.create("cube",{position={100,0,-3},texture="tile.ppm",alphaCutoff=0.5})
-                caster = GameObject.create("cube",{position={3,0,-3},texture="tile.ppm"})
-                receiver = GameObject.create("cube",{position={0,0,-4},castShadows=false})
+                wall = Entity.create("cube",{position={5,0,-3},texture="tile.ppm",castShadows=false})
+                far = Entity.create("cube",{position={100,0,-3},texture="tile.ppm",alphaCutoff=0.5})
+                caster = Entity.create("cube",{position={3,0,-3},texture="tile.ppm"})
+                receiver = Entity.create("cube",{position={0,0,-4},castShadows=false})
                 Renderer.setShadowBounds({minimum={-6,-6,-6},maximum={6,6,6},resolution=64})
                 gpu.trimGeometryTo(0)
                 gpu.trimTo(0)
@@ -368,7 +567,7 @@ class InlaySDK(unittest.TestCase):
                     gpu.unload(caster,"geometry")
                 elseif frame == 4 then
                     assert(unloaded(caster)) -- The cached depth still matches.
-                    GameObject.updateMaterial(caster,{alphaCutoff=0.5})
+                    Entity.updateMaterial(caster,{alphaCutoff=0.5})
                 elseif frame == 5 then
                     assert(gpu.isResident(caster,"geometry") and gpu.isResident(caster))
                     assert(not gpu.isResident(far,"geometry"))
@@ -403,8 +602,8 @@ class InlaySDK(unittest.TestCase):
                 mesh = Renderer.create("mesh", {
                     points={{0,0,0},{1,0,0},{0,1,0}}, indices={1,2,3}
                 })
-                box = GameObject.create("cube")
-                GameObject.setVisible(box,false)
+                box = Entity.create("cube")
+                Entity.setVisible(box,false)
                 bytes = gpu.sizeBytes(mesh,"geometry")
                 total = bytes + gpu.sizeBytes(box,"geometry")
                 assert(bytes==108 and gpu.geometryUsage()==total and gpu.geometryCount()==2)
@@ -437,12 +636,12 @@ class InlaySDK(unittest.TestCase):
                 elseif frame == 2 then
                     assert(gpu.isResident(mesh,"geometry") and not gpu.isResident(box,"geometry"))
                     assert(gpu.unload(mesh,"geometry"))
-                    GameObject.setVisible(box,true)
+                    Entity.setVisible(box,true)
                 else
                     assert(gpu.geometryUsage()==total)
                     assert(Renderer.RemoveRenderable(mesh))
                     Renderer.destroy(mesh)
-                    GameObject.destroy(box)
+                    Entity.destroy(box)
                     assert(gpu.geometryUsage()==0 and gpu.geometryCount()==0)
                     print("geometry passed")
                     Window.close()
@@ -502,21 +701,21 @@ class InlaySDK(unittest.TestCase):
                         faces[axis]="face.ppm"
                     end
                     Renderer.setSkybox({cubemap=faces})
-                    obj=GameObject.create("cube",{cubemap=faces})
+                    obj=Entity.create("cube",{cubemap=faces})
                     assert(gpu.usage()==120 and gpu.residentCount()==1)
                     assert(gpu.unload("skybox") and not gpu.isResident(obj,"cubemap"))
                 elseif frame == 2 then
                     assert(gpu.isResident("skybox"))
-                    GameObject.setVisible(obj,false)
+                    Entity.setVisible(obj,false)
                     Renderer.setSkybox(false)
                     assert(gpu.usage()==120)
                     gpu.unload(obj,"cubemap")
                 elseif frame == 3 then
                     assert(gpu.usage()==0)
-                    GameObject.setVisible(obj,true)
+                    Entity.setVisible(obj,true)
                 else
                     assert(gpu.usage()==120)
-                    GameObject.destroy(obj)
+                    Entity.destroy(obj)
                     assert(gpu.usage()==0)
                     print("residency passed")
                     Window.close()
@@ -542,8 +741,8 @@ class InlaySDK(unittest.TestCase):
                 assert(not pcall(Core.setBloom, {intensity=-1}))
                 assert(Core.hdr().enabled and Core.hdr().exposure == 1.25)
                 assert(Core.bloom().radius == 2 and Core.bloom().threshold == 1.5)
-                GameObject.create("cube", {emissiveColor={1,0.5,0.25}, emissiveStrength=5})
-                GameObject.create("triangle")
+                Entity.create("cube", {emissiveColor={1,0.5,0.25}, emissiveStrength=5})
+                Entity.create("triangle")
             end
             function scene.Update()
                 frame = frame + 1
@@ -586,7 +785,7 @@ class InlaySDK(unittest.TestCase):
                 assert(not pcall(Core.setMSAA, 2.5))
                 assert(not pcall(Core.setGamma, 0))
                 assert(Core.msaa() == samples and Core.gamma() == 1.25)
-                GameObject.create("triangle")
+                Entity.create("triangle")
             end
             function scene.Update()
                 frame = frame + 1
@@ -673,13 +872,13 @@ class InlaySDK(unittest.TestCase):
                     light = Renderer.addLight({type="point",position={0,1,2},intensity=0.1})
                 end
                 Renderer.addLight({type="directional"})
-                mesh = GameObject.create("cube", {metallic=0.6, roughness=data[2], normalScale=0.4,
+                mesh = Entity.create("cube", {metallic=0.6, roughness=data[2], normalScale=0.4,
                     ambientOcclusion=0.8, emissiveColor={1,0,0}, emissiveStrength=0.2})
-                assert(not pcall(GameObject.updateMaterial, mesh, {shader=compute}))
-                assert(not pcall(GameObject.updateMaterial, mesh, {metallic=1.2}))
+                assert(not pcall(Entity.updateMaterial, mesh, {shader=compute}))
+                assert(not pcall(Entity.updateMaterial, mesh, {metallic=1.2}))
                 for _, key in ipairs({"normalMap","metallicMap","roughnessMap","occlusionMap","emissiveMap"}) do
-                    GameObject.updateMaterial(mesh, {[key]="surface.ppm"})
-                    local id = GameObject.renderable(mesh)
+                    Entity.updateMaterial(mesh, {[key]="surface.ppm"})
+                    local id = Entity.mesh(mesh)
                     Renderer.setSampling(id,key,{wrap="repeat"})
                     assert(Renderer.textureSize(id,key)==1)
                 end
@@ -688,9 +887,9 @@ class InlaySDK(unittest.TestCase):
                 frame = frame + 1
                 if frame == 2 then
                     assert(Renderer.removeLight(light))
-                    GameObject.updateMaterial(mesh, {shader=marker})
+                    Entity.updateMaterial(mesh, {shader=marker})
                 elseif frame == 3 then
-                    GameObject.updateMaterial(mesh, {shader="",normalMap="",receiveShadows=false})
+                    Entity.updateMaterial(mesh, {shader="",normalMap="",receiveShadows=false})
                 elseif frame == 4 then
                     print("shader checks passed")
                     Window.close()
@@ -738,13 +937,13 @@ void main() { samples[0] *= 2.0; }
                 Renderer.addLight({type="point", intensity=0})
                 assert(not pcall(Renderer.editLight, sun, {shadowPriority=2.5}))
                 Renderer.editLight(sun, {shadowPriority=5})
-                local mesh = GameObject.create("cube", {texture="tile.ppm", alphaCutoff=0.5})
-                assert(not pcall(GameObject.updateMaterial, mesh, {alphaCutoff=1.1}))
+                local mesh = Entity.create("cube", {texture="tile.ppm", alphaCutoff=0.5})
+                assert(not pcall(Entity.updateMaterial, mesh, {alphaCutoff=1.1}))
                 -- Subsequent requests must reuse the live image even after its source disappears.
                 assert(os.remove("assets/tile.ppm"))
-                GameObject.create("cube", {texture="./tile.ppm", wrap="repeat", opacity=0.4})
-                GameObject.updateMaterial(mesh, {roughnessMap="tile.ppm"})
-                Renderer.setSampling(GameObject.renderable(mesh), "roughnessMap", {wrap="mirror"})
+                Entity.create("cube", {texture="./tile.ppm", wrap="repeat", opacity=0.4})
+                Entity.updateMaterial(mesh, {roughnessMap="tile.ppm"})
+                Renderer.setSampling(Entity.mesh(mesh), "roughnessMap", {wrap="mirror"})
             end
             function scene.Update()
                 frame = frame + 1
@@ -931,69 +1130,88 @@ void main() { samples[0] *= 2.0; }
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("opacity in [0,1]", result.stderr)
 
-    def test_game_object_lifetime_and_direct_access(self):
+    def test_entity_lifetime_and_direct_access(self):
         (self.project / "Main.lua").write_text("""
             local scene = {}
             local box, controller, visual
             local frame = 0
             function scene.Start()
-                assert(not pcall(GameObject.create))
-                assert(not pcall(GameObject.create, "cube", {}, {shape="sphere", radius=-1}))
-                box = GameObject.create("cube", {position={0,1,0}}, {shape="obb", gravityFactor=0})
-                controller = GameObject.create(nil, nil, {shape="capsule", position={4,0,0}})
-                visual = GameObject.create("triangle")
-                assert(not GameObject.renderable(controller) and not GameObject.bodyId(visual))
-                assert(not Renderer.RegisterRenderable(GameObject.renderable(box)))
-                assert(not Renderer.destroy(GameObject.renderable(box)))
-                GameObject.setVisible(box,false)
-                assert(Renderer.RegisterRenderable(GameObject.renderable(box)))
-                GameObject.setColor(box, {1,0,0})
-                GameObject.updateMaterial(box, {castShadows=false})
-                GameObject.setVelocity(box, {1,0,0})
-                GameObject.setAngularVelocity(box, {0,2,0})
+                local empty = Entity.create()
+                assert(Entity.alive(empty) and not Entity.mesh(empty) and not Entity.bodyId(empty))
+                assert(#Entity.query() == 1 and #Entity.query("mesh") == 0)
+                assert(not pcall(Entity.query, "missing"))
+                Entity.setTransform(empty, {position={1,2,3}})
+                local body = Entity.setBody(empty, {shape="sphere", gravityFactor=0})
+                Entity.setMesh(empty, "cube")
+                assert(Entity.query("mesh", "rigidBody")[1] == empty)
+                assert(not pcall(Entity.setMesh, empty, "model", {path="missing.obj"}))
+                assert(Entity.mesh(empty) and Entity.removeMesh(empty) and not Entity.removeMesh(empty))
+                Physics.resetBody(body, {2,3,4})
+                Entity.setMesh(empty, "triangle")
+                Entity.setMesh(empty, "cube")
+                Renderer.updateTransform(empty, {position={5,6,7}})
+                assert(Physics.bodyMotion(body)[1] == 5)
+                assert(Entity.removeBody(empty) and not Entity.removeBody(empty))
+                assert(Entity.getTransform(empty).position[3] == 7)
+                for _, id in ipairs(Entity.query()) do assert(Entity.destroy(id)) end
+                assert(not Entity.alive(empty) and not pcall(Entity.getTransform, empty))
+                assert(not pcall(Entity.create, "cube", {}, {shape="sphere", radius=-1}))
+                assert(#Entity.query() == 0)
+                box = Entity.create("cube", {position={0,1,0}}, {shape="obb", gravityFactor=0})
+                controller = Entity.create(nil, nil, {shape="capsule", position={4,0,0}})
+                visual = Entity.create("triangle")
+                assert(not Entity.mesh(controller) and not Entity.bodyId(visual))
+                assert(not Renderer.RegisterRenderable(Entity.mesh(box)))
+                assert(not Renderer.destroy(Entity.mesh(box)))
+                Entity.setVisible(box,false)
+                assert(Renderer.RegisterRenderable(Entity.mesh(box)))
+                Entity.setColor(box, {1,0,0})
+                Entity.updateMaterial(box, {castShadows=false})
+                Entity.setVelocity(box, {1,0,0})
+                Entity.setAngularVelocity(box, {0,2,0})
             end
             function scene.Update()
                 frame = frame + 1
-                local id = GameObject.bodyId(box)
+                local id = Entity.bodyId(box)
                 if frame == 1 then
                     Physics.step(0.25)
-                    local pose = GameObject.getTransform(box)
+                    local pose = Entity.getTransform(box)
                     assert(math.abs(pose.position[1]-0.25)<0.001 and pose.position[2]==1)
                     assert(pose.quaternion[3] > 0.2)
-                    GameObject.setTransform(box, {position={2,3,0}})
+                    Entity.setTransform(box, {position={2,3,0}})
                     local pos, vel = Physics.bodyMotion(id)
                     assert(pos[2]==3 and vel[1]==1)
-                    assert(not pcall(GameObject.setTransform,box,{scale={0,0,0}}))
-                    assert(GameObject.bodyId(box)==id and Physics.bodyMotion(id)[2]==3)
+                    assert(not pcall(Entity.setTransform,box,{scale={0,0,0}}))
+                    assert(Entity.bodyId(box)==id and Physics.bodyMotion(id)[2]==3)
                     Physics.resetBody(id, {2,5,0})
-                    assert(GameObject.getTransform(box).position[2]==5)
+                    assert(Entity.getTransform(box).position[2]==5)
                     Physics.replaceBody(id,{shape="sphere",position={3,0,0}})
-                    assert(GameObject.getTransform(box).position[1]==3)
-                    assert(not GameObject.hadContact(box,controller))
+                    assert(Entity.getTransform(box).position[1]==3)
+                    assert(not Entity.hadContact(box,controller))
                 else
-                    assert(Physics.removeBody(id) and not GameObject.bodyId(box))
-                    GameObject.setPhysicsObject(box,{shape="sphere"})
-                    assert(GameObject.getTransform(box).position[1]==3)
-                    local newId = GameObject.bodyId(box)
-                    local mesh = GameObject.renderable(box)
-                    assert(GameObject.destroy(box) and not GameObject.destroy(box))
+                    assert(Physics.removeBody(id) and not Entity.bodyId(box))
+                    Entity.setBody(box,{shape="sphere"})
+                    assert(Entity.getTransform(box).position[1]==3)
+                    local newId = Entity.bodyId(box)
+                    local mesh = Entity.mesh(box)
+                    assert(Entity.destroy(box) and not Entity.destroy(box))
                     assert(not Physics.removeBody(newId) and not pcall(Renderer.draw,mesh))
-                    GameObject.setPhysicsObject(visual,{shape="aabb",mass=0})
+                    Entity.setBody(visual,{shape="aabb",mass=0})
                     Physics.clear()
-                    assert(not GameObject.bodyId(controller) and not GameObject.bodyId(visual))
+                    assert(not Entity.bodyId(controller) and not Entity.bodyId(visual))
                     Renderer.PurgeDrawBuffer()
-                    GameObject.setVisible(visual,true)
-                    assert(Renderer.RemoveRenderable(GameObject.renderable(visual)))
-                    print("object lifecycle passed")
+                    Entity.setVisible(visual,true)
+                    assert(Renderer.RemoveRenderable(Entity.mesh(visual)))
+                    print("entity lifecycle passed")
                     Input.close()
                 end
             end
             return {window={width=320,height=240},scripts={scene}}
         """, encoding="utf-8")
-        self.assertIn("object lifecycle passed", self.run_command(LUA, self.project))
+        self.assertIn("entity lifecycle passed", self.run_command(LUA, self.project))
         self.run_command(sys.executable, ROOT / "packager.py", self.project)
         output = self.root / "Builds" / self.project.name
-        self.assertIn("object lifecycle passed", self.run_command(output / "Test Scene.exe"))
+        self.assertIn("entity lifecycle passed", self.run_command(output / "Test Scene.exe"))
 
     def test_simulation_and_collision_queries(self):
         (self.project / "Main.lua").write_text("""

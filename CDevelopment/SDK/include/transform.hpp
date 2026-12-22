@@ -57,6 +57,6 @@ public:
     /** @brief Local-axis scale. For XY scale, lift with Vector2::to3D(1.0f). */
     Vector scale{1.0f};
 
-    /** @brief Return translation * rotation * scale. Throws for an invalid rotation. */
+    /** @brief Return translation * rotation * scale. Throws for nonfinite components or a zero quaternion. */
     ENGINE_API glm::mat4 matrix() const;
 };

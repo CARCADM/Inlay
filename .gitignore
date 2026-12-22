@@ -12,3 +12,6 @@
 
 # Independent local checkout
 /Inlay/Inlay/
+
+# Local audit reports
+/Audits/

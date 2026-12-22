@@ -60,6 +60,8 @@ class Engine {
 public:
     /** @brief Return seconds between the two most recent event polls, or zero on the first poll. */
     static ENGINE_API double GetDeltaTime() noexcept;
+    /** @brief Accumulated seconds at the latest event poll, constant across draws and windows. */
+    static ENGINE_API double elapsedSeconds() noexcept;
     /** @brief Return the same frame interval rounded to float. */
     static ENGINE_API float GetDeltaTimeF() noexcept;
 private:
@@ -74,7 +76,8 @@ class Viewport {
 public:
     /** @brief Return width / height. Both pixel dimensions must be positive. */
     static ENGINE_API float aspectRatio(int width, int height);
-    /** @brief Make a centered orthographic projection with the given half extent on the shorter axis. */
+    /** @brief Center a positive half extent on the shorter axis. Throws for invalid dimensions,
+     *  unordered or nonfinite planes, or projection scales outside the float range. */
     static ENGINE_API glm::mat4 orthographic(int width, int height, float halfExtent,
                                   float nearPlane, float farPlane);
 };

@@ -2,11 +2,12 @@
 setlocal
 set "WORKSPACE=%~1"
 if not defined WORKSPACE set "WORKSPACE=project"
-if not defined VSCMD_VER (
-    for /f "tokens=*" %%I in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VSROOT=%%I"
+if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" (
+    set "VSROOT="
+    for /f "delims=" %%I in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VSROOT=%%I"
 )
-if defined VSROOT call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul
-if not defined VSCMD_VER (
+if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" if defined VSROOT call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul
+if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" (
     echo Open an x64 developer prompt or install Visual Studio with Desktop development with C++.
     exit /b 1
 )

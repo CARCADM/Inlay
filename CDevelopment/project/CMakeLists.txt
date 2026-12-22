@@ -21,4 +21,20 @@ if(WIN32)
         VERBATIM
     )
     add_dependencies(Playground CopyInlayRuntime)
+
+    # The optional SDK checks use pixel readback and write a test image in the build tree.
+    add_executable(InlayChecks EXCLUDE_FROM_ALL ../tests/regression.cpp)
+    target_link_libraries(InlayChecks PRIVATE Inlay::Inlay opengl32)
+    set_target_properties(InlayChecks PROPERTIES
+        CXX_EXTENSIONS OFF
+        RUNTIME_OUTPUT_DIRECTORY "${playground_runtime_dir}"
+    )
+    target_compile_definitions(InlayChecks PRIVATE SDK_CHECK_DIR="${CMAKE_CURRENT_BINARY_DIR}/sdk-checks")
+    add_dependencies(InlayChecks CopyInlayRuntime)
+    add_custom_target(check
+        COMMAND "${CMAKE_COMMAND}" -E make_directory sdk-checks
+        COMMAND InlayChecks
+        DEPENDS InlayChecks
+        VERBATIM
+    )
 endif()

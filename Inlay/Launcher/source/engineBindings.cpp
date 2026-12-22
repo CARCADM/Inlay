@@ -5,6 +5,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace LuaBinding {
 namespace {
@@ -43,10 +45,16 @@ static_assert(sizeof(eventNames) / sizeof(*eventNames) == static_cast<int>(Event
 
 KeyCode key(lua_State* lua)
 {
+    static const auto codes = [] {
+        std::unordered_map<std::string_view, KeyCode> result;
+        for (int i = 1; i < static_cast<int>(KeyCode::Count); ++i)
+            result.emplace(keys[i], static_cast<KeyCode>(i));
+        return result;
+    }();
     const auto name = text(lua, 1);
-    for (int i = 1; i < static_cast<int>(KeyCode::Count); ++i)
-        if (name == keys[i]) return static_cast<KeyCode>(i);
-    throw std::invalid_argument("Unknown key: " + name);
+    const auto found = codes.find(name);
+    if (found == codes.end()) throw std::invalid_argument("Unknown key: " + name);
+    return found->second;
 }
 
 EventType eventType(lua_State* lua)
@@ -91,7 +99,7 @@ int results(lua_State* lua, Bindings&)
 {
     const auto events = lua_isnoneornil(lua, 1) ? EventBus::RetrieveResults()
                                                 : EventBus::RetrieveResults(eventType(lua));
-    lua_newtable(lua);
+    lua_createtable(lua, static_cast<int>(events.size()), 0);
     lua_Integer index = 1;
     for (const auto& event : events) {
         pushEvent(lua, event);
@@ -389,14 +397,27 @@ void Bindings::select(Window& target)
 {
     if (!updating) {
         target.select();
-    } else if (std::find(targets.begin(), targets.end(), &target) != targets.end()) {
+    } else if (std::any_of(targets.begin(), targets.end(), [&](const FrameTarget& frame) {
+        return frame.window == &target;
+    })) {
         target.select();
         drawing = true;
     } else {
         drawing = target.beginFrame(background);
-        if (drawing) targets.push_back(&target);
+        if (drawing) targets.push_back({&target, std::nullopt});
     }
     selected = &target;
+}
+
+void Bindings::recordCamera()
+{
+    if (!drawing) return;
+    for (auto& frame : targets) {
+        if (frame.window == selected) {
+            frame.view = CameraState{camera.transform, camera.projection};
+            return;
+        }
+    }
 }
 
 void Bindings::beginFrame()
@@ -411,12 +432,19 @@ void Bindings::beginFrame()
 bool Bindings::present()
 {
     bool swapped = false;
-    for (Window* target : targets) {
-        if (target->isOpen()) {
-            target->present();
-            swapped = true;
-        }
+    // Each swap draws the global buffer. Use the window's requested view, falling
+    // back to the shared camera for scripts that only set it once per update.
+    const CameraState shared{camera.transform, camera.projection};
+    for (const auto& frame : targets) {
+        if (!frame.window->isOpen()) continue;
+        const auto& view = frame.view ? *frame.view : shared;
+        camera.transform = view.transform;
+        camera.projection = view.projection;
+        frame.window->present();
+        swapped = true;
     }
+    camera.transform = shared.transform;
+    camera.projection = shared.projection;
     targets.clear();
     updating = false;
     drawing = false;

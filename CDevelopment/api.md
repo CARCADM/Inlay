@@ -4,14 +4,14 @@ Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the ki
 
 ## C++ API
 
-The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake and Ninja. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.
+The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake 3.20 or newer and Ninja. The script uses the current x64 developer environment or discovers the toolchain with `vswhere`. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.
 
 ~~~powershell
 .\build.bat project
 .\build\project\Game.exe
 ~~~
 
-For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Recompile existing native projects with the matching headers, import library and DLL because the Material and SceneLighting layouts changed.
+For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Include the notices in Runtime/Licenses/ when distributing the game. Recompile with matching headers, import library and DLL. See [entity migration](#entities-and-components).
 
 The release starter opens an empty window. The recommended workspace is below. Put reusable implementation files in `src/`, add them to `add_executable` and place headers in `include/`. Asset subfolders are optional. The first example uses your own image.
 
@@ -46,8 +46,9 @@ int main()
 
         Viewer camera;
         camera.transform.position.z = 3.0f;
-        GameObject wall(Renderer::rectangle(2.0f, 2.0f));
-        wall.material().texture2D.image = Texture::load2D("textures/brick.jpg");
+        Scene scene;
+        const Entity wall = scene.create(Renderer::rectangle(2.0f, 2.0f));
+        scene.mesh(wall).material.texture2D.image = Texture::load2D("textures/brick.jpg");
 
         bool flipped = false;
         while (EventBus::PollEvents()) {
@@ -59,7 +60,9 @@ int main()
             if (Input::GetDown(KeyCode::F)) {
                 flipped = !flipped;
                 const float yaw = flipped ? 180.0f : 0.0f;
-                wall.renderable().transform.rotation = Math::fromEulerDegrees({0.0f, yaw, 0.0f});
+                auto pose = scene.transform(wall);
+                pose.rotation = Math::fromEulerDegrees({0.0f, yaw, 0.0f});
+                scene.setTransform(wall, pose);
             }
 
             if (!window.beginFrame()) continue;
@@ -79,46 +82,42 @@ Create the window first and keep it alive until the meshes, textures, shaders an
 
 The starter CMake project defines `GAME_ASSET_DIR` as its source directory’s `assets/` folder. In another application, pass your own asset directory to `Assets::setRoot()`. The default is `assets/` beneath the working directory. `Assets::resolve()` accepts either slash and rejects absolute paths and paths that escape the root.
 
-### GameObjects
+### Entities and components
 
-Create a GameObject on the main thread after opening a window. It owns its mesh and automatically adds its components to the draw and physics buffers. The body supplies the initial pose when both components are present. Use matching local dimensions for the mesh and collider. Scale applies to both.
+Replace each `GameObject` variable with an `Entity` ID from a persistent `Scene`. Include `Inlay.hpp` and `<algorithm>` for this example and rebuild with the matching SDK and DLL. The scene owns the components. Copying or discarding an ID has no effect on their lifetime. Declare the scene after its window and use it on the main thread.
 
 ```cpp
-PhysicsWorld world;
-SceneLighting lights;
-lights.addLight(Light{LightType::Directional});
-lights.activate();
-
+Scene scene;
+Transform pose;
+pose.position = {0, 2, 0};
+const Entity crate = scene.create(pose);
+scene.setMesh(crate, Renderer::cube()).material.baseColor = {1, 0.5f, 0.1f};
 PhysicsObject box(Collision{Collisions::OBB{{}, Vector(0.5f), {}}});
-box.transform.position = {0, 2, 0};
-GameObject crate(world, Renderer::cube(), box);
-crate.material().baseColor = {1, 0.5f, 0.1f};
-crate.setAngularVelocity({0, 2, 0});
+const auto body = scene.setBody(crate, box);
+scene.physics().setAngularVelocity(body, {0, 2, 0});
 
-PhysicsObject floor(Collision{Collisions::AABB{Vector(-0.5f), Vector(0.5f)}}, 0);
-floor.transform.scale = {10, 1, 10};
-floor.transform.position.y = -0.5f;
-GameObject ground(world, Renderer::cube(), floor);
-
-// Once per update, with dt in seconds
-world.step(dt);
-if (crate.hadContact(ground)) crate.material().baseColor = {0, 1, 0};
-if (window.beginFrame()) window.present();
+// Inside the frame loop, after gameplay input and before presentation
+scene.step(std::min(Engine::GetDeltaTimeF(), 0.1f));
+for (Entity id : scene.query(Component::Mesh | Component::RigidBody)) {
+    if (scene.transform(id).position.y < -20) scene.destroy(id);
+}
 ```
 
-Use `GameObject panel(Renderer::rectangle())` for a visual or `GameObject player(world, capsule, 0.0f)` for an invisible controller with gravity disabled. Keep each object at a stable address. For a growing collection use `std::unique_ptr<GameObject>`. Destruction unregisters both components. Release mesh owners before the last window.
-
-| Operation | Effect |
+| Scene method | Behavior |
 | --- | --- |
-| `transform()`, `setTransform(pose)` | Read the current pose or replace it. Setting a simulated pose rebuilds the collider, preserving velocity and gravity. Use velocity for continuous movement. |
-| `setVisible(false)` | Hide a mesh while its simulation continues. Use true to restore drawing, including after a draw buffer purge. |
-| `material()`, `renderable()` | Borrow the material or mesh for direct edits. Keep the mesh in its owner. Direct mesh pose edits last until the next simulation write. |
-| `setVelocity(v)`, `setAngularVelocity(w)`, `setFriction(f)`, `resetBody(p, v)` | Use the same units and rules as [PhysicsWorld](#physics-world). |
-| `physicsObject()` | Read a detached snapshot. To change mass or shape, edit it and call `setPhysicsObject(world, snapshot, gravityFactor)`. The factor defaults to 1. |
-| `physicsWorld()`, `bodyId()` | Access the live backend. For example, `world.setFriction(crate.bodyId(), 0.3f)`. |
-| `removePhysics()`, `hasPhysics()`, `hasRenderable()` | Detach a body or inspect components. Accessing a missing component throws. |
+| `create()`, `create(pose)`, `create(Renderer::cube())` | Create a transform alone or take a renderer and its initial pose. |
+| `alive(id)`, `destroy(id)` | A stale or foreign ID returns false. Destruction releases both components. |
+| `query(required)` | Return a snapshot in creation order. Omit the filter for all entities. Combine `Component::Transform`, `Component::Mesh` and `Component::RigidBody` with the bitwise OR operator. |
+| `transform(id)`, `setTransform(id, pose)` | Read the current transform or move all components together. A body gets rebuilt with its velocities and gravity preserved. Use solver velocities for continuous motion. |
+| `setMesh(id, renderer)`, `removeMesh(id)`, `hasMesh(id)` | Attach or replace a visible mesh at the entity pose, detach it or check for it. |
+| `mesh(id)`, `setVisible(id, visible)` | Borrow the renderer for material and mesh edits or toggle automatic drawing. Hidden meshes still match queries. |
+| `setBody(id, description, gravityFactor)` | Attach or replace a rigid body at the entity pose. The factor defaults to 1. Replacement preserves the body ID. |
+| `bodyId(id)`, `hasBody(id)`, `removeBody(id)` | Get the simulation ID, test membership or detach while keeping the last pose. |
+| `physics()`, `step(seconds)` | Borrow the [PhysicsWorld](#physics-world) or advance it once for all bodies in this scene. |
 
-`world.replaceBody(id, description, gravityFactor)` preserves the ID and updates the linked pose. `world.setTransform(id, pose)` changes pose and scale. `world.removeBody(id)`, `world.clear()` and world destruction detach affected bodies while keeping their meshes alive. Clearing also removes standalone bodies. Step each world once per update even with multiple windows.
+Use `scene.mesh(id).material` for surface edits. A borrowed mesh expires on removal, replacement or destruction. Keep the mesh in its store. Direct writes to its renderer transform affect drawing only and later pose updates overwrite them. Attachments use the current entity pose, overriding the incoming renderer or body transform. Set matching local dimensions on the mesh and collider.
+
+For solver commands, use `scene.physics().setVelocity(scene.bodyId(id), velocity)`. Direct world resets and replacements publish their poses immediately. Clearing the world detaches all rigid bodies, including those attached to entities. Access to a missing component throws. Component removal returns false when already absent. Check `alive` if another action may have destroyed a later query result.
 
 ### Draw buffer
 
@@ -149,6 +148,20 @@ Each factory creates a distinct, movable `Renderer`. Dimensions must be finite a
 | `Renderer::prism(0.5f, 1.0f, 3)` | Regular prism along Z, circumradius, depth and 3–4096 sides | Lit 3D |
 
 `renderType()` reports the original `RenderType::TwoD` or `RenderType::ThreeD` choice. Both use world transforms, projection, depth and culling. `render()` is an alias for `draw()`. A renderer can be moved but cannot be copied or drawn after being moved from.
+
+#### Static OBJ models
+
+Create the model on the main thread with a current window. A standalone renderer uses `draw()` or manual registration. A scene registers an attached mesh automatically.
+
+```cpp
+Scene scene;
+const Entity crate = scene.create(Renderer::loadModel("models/crate.obj"));
+scene.mesh(crate).material.baseColor = {0.8f, 0.5f, 0.2f};
+```
+
+Supply your own `assets/models/crate.obj` or choose any path under `assets/`. The importer preserves the source origin, coordinates and units. It combines object and group nodes into one lit 3D mesh, triangulates polygons and reads normals and the first UV set. Missing normals are generated. If the entire file lacks UVs, the renderer generates planar coordinates. In mixed files, groups without UVs use (0, 0).
+
+Apply one material and any textures through the existing mesh options. The loader ignores MTL sidecars, points and lines. Only static OBJ files are supported. Unreadable files, unsupported extensions and files without usable faces raise errors. The model has one transform and no physics by default. Attach a primitive collider through the scene API if needed.
 
 #### Custom triangles
 
@@ -259,13 +272,54 @@ wall.uvRegion.scale = {0.5f, 0.5f};
 
 Add padding around sprites to reduce bleeding from adjacent tiles when filtering. To mirror just the picture, use `offset = {1, 0}` and `scale = {-1, 1}` on the UV region. This preserves face winding.
 
+#### Sprite sheets
+
+Use one 2D image with equal-sized frames. Frames run left to right from the top row down. Padding is the margin on **each** outer edge. Spacing is the gap **between** neighboring frames. Both use whole pixels and default to zero.
+
+For example, four columns and two rows of 32×32 sprites with two pixels of padding and one pixel of spacing require a **135×69** image. The engine subtracts both margins and all gaps before dividing each axis. Empty or fractional cells, negative margins or gaps, and nonpositive counts raise errors.
+
+C++ indices start at **0**. In a live window, load the image once and keep the entity alive across frames. Poll events once per application frame.
+
+```cpp
+Scene scene;
+const Entity actor = scene.create(Renderer::rectangle());
+SpriteGrid grid;
+grid.columns = 4;
+grid.rows = 2;
+grid.paddingX = grid.paddingY = 2;
+grid.spacingX = grid.spacingY = 1;
+scene.mesh(actor).material.setSpriteSheet(Texture::load2D("textures/walk.png"), grid, 12.0f);
+```
+
+Use the same calls on a standalone renderer’s `material` field. For example, put these controls in your input handler.
+
+```cpp
+auto& sheet = scene.mesh(actor).material.spriteSheet;
+sheet.setFrameRate(0);
+sheet.setFrame(3);              // Fourth frame
+sheet.step();
+sheet.backstep();
+int current = sheet.frame();
+int count = sheet.frameCount();
+float fps = sheet.frameRate();
+sheet.setFrameRate(12.0f);
+```
+
+A material copy shares the image and has independent playback. Assign `sheet = {};` to use the full texture. Calling `setSpriteSheet` again replaces the image and grid and starts at frame zero. For a new grid on the existing image with the current sampling settings, assign `SpriteSheet(image, grid, fps)` to the material’s `spriteSheet`. Rebuild native applications with the updated SDK and DLL because the material layout changed.
+
+Playback loops at the specified frames per second. The default rate of zero holds the current frame. Negative or nonfinite rates and out-of-range frame indices raise errors. Stepping wraps in both directions. Selecting a frame, stepping or changing speed restarts the interval on the selected frame. Manual changes during playback keep the rate.
+
+Time advances with event polling, even while the sprite is hidden or its texture is unloaded. Multiple draws and windows share a single time sample. Frame controls never upload the image. The next visible draw or cutout shadow pass can restore it.
+
+Sheet setup defaults to nearest filtering with mip filtering disabled. Linear filtering and whole-image mipmaps can blend neighboring cells. Use extruded edge pixels if you enable them. The renderable’s UV offset and scale apply **inside** the cell, so keep the resulting local UVs within 0–1. All maps using those UVs should share the same grid. Custom shaders should apply the standard UV offset and scale.
+
 #### Frustum culling
 
-Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
+Camera culling is automatic for immediate draws, registered meshes and entity meshes. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
 
 Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.
 
-An explicit view-projection matrix passed to `draw` also controls its visibility test. For shaders that displace vertices beyond the original bounds, call `mesh.setFrustumCulling(false)` or `object.renderable().setFrustumCulling(false)`. Pass `true` to restore camera culling. `Core::setBackfaceCulling` controls triangle back faces separately.
+An explicit view-projection matrix passed to `draw` also controls its visibility test. For shaders that displace vertices beyond the original bounds, call `mesh.setFrustumCulling(false)` or `scene.mesh(id).setFrustumCulling(false)`. Pass `true` to restore camera culling. `Core::setBackfaceCulling` controls triangle back faces separately.
 
 #### Hi-Z occlusion culling
 
@@ -291,16 +345,17 @@ After opening a window, use `GPUResourceManager` on the main thread. A mesh star
 ```cpp
 using GPU = GPUResourceManager;
 GPU::setGeometryBudget(64ull * 1024 * 1024);
-GameObject wall(Renderer::cube());
-wall.setVisible(false);
-GPU::unload(wall.renderable());
+Scene scene;
+const Entity wall = scene.create(Renderer::cube());
+scene.setVisible(wall, false);
+GPU::unload(scene.mesh(wall));
 
 // Later, preload before showing it or let the next draw upload it.
-GPU::load(wall.renderable());
-wall.setVisible(true);
+GPU::load(scene.mesh(wall));
+scene.setVisible(wall, true);
 ```
 
-Pass a `Renderer` directly to `load`, `unload`, `isResident` or `sizeBytes`. Use `object.renderable()` for a GameObject. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.
+Pass a `Renderer` directly to `load`, `unload`, `isResident` or `sizeBytes`. Use `scene.mesh(id)` for an entity. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.
 
 Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.
 
@@ -321,14 +376,15 @@ Call `GPUResourceManager` on the main thread after creating a window. The budget
 using GPU = GPUResourceManager;
 GPU::setBudget(256ull * 1024 * 1024); // 256 MiB
 auto brick = Texture::load2D("textures/brick.png");
-GameObject wall(Renderer::cube());
-wall.material().texture2D.image = brick;
-wall.setVisible(false);
+Scene scene;
+const Entity wall = scene.create(Renderer::cube());
+scene.mesh(wall).material.texture2D.image = brick;
+scene.setVisible(wall, false);
 GPU::unload(brick);
 
 // Later, preload before showing it to avoid a synchronous load during drawing.
 GPU::load(brick);
-wall.setVisible(true);
+scene.setVisible(wall, true);
 ```
 
 Pass any `Texture` to `load`, `unload`, `isResident` and `sizeBytes`, including a material map or `Renderer::skybox().cubemap`. An unloaded handle still reports `valid()`. Use `GPU::isResident(brick)` to check for live GPU storage.
@@ -555,6 +611,8 @@ The existing `DirectionalShadowMap` name and `prepare(scene, sunId, bounds, cast
 ### Shaders
 
 #### SiSL and disk caching
+
+Shader files must be text. Embedded null bytes in GLSL are rejected. SiSL checks literal indices against fixed bounds and rejects negative literal indices into storage buffers. For variable indices and unsized buffers, keep accesses within the bound data at runtime.
 
 Use a single asset path such as `shaders/surface.sisl` for a Simple Shader Language program. Save its stages as `assets/shaders/surface.vert.sisl` and `assets/shaders/surface.frag.sisl`. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.
 
@@ -814,11 +872,13 @@ Copy an `Event` if you need it after the next poll. Ranges and pointers expire a
 
 ### Time
 
-`Engine::GetDeltaTime()` returns elapsed seconds as a double. `Engine::GetDeltaTimeF()` returns the same value as a float. All windows share the sample, and the first poll returns zero elapsed time. Multiply movement speed by this interval for frame-independent motion. Mouse delta already measures movement over the interval.
+`Engine::GetDeltaTime()` returns elapsed seconds as a double. `Engine::GetDeltaTimeF()` returns the same value as a float. `Engine::elapsedSeconds()` accumulates these intervals across polls. All windows share the sample, and the first poll returns zero elapsed time. Multiply movement speed by this interval for frame-independent motion. Mouse delta already measures movement over the interval.
 
 For an independent timer, keep a `FrameClock` and call `tick()` when that system updates. `deltaTime()` reads the latest sample. The first tick after creation or `reset()` returns zero.
 
 ### Physics world
+
+The simulation caps linear speed at 500 units per second and angular speed at about 47.12 radians per second, including at creation. Use finite values in range. The engine rejects values that overflow solver calculations such as squared speed, inverse mass or inertia. Standalone pair queries use local offsets relative to a shared origin. World positions still have single-precision limits.
 
 Include `Inlay.hpp` and keep a `PhysicsWorld` alive across frames. Use each world on a single thread. The engine DLL contains the solver. Include the bundled Jolt license with redistributed builds.
 

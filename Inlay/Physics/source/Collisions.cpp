@@ -1,9 +1,6 @@
 #include "Collisions.hpp"
 #include "PhysicsBackend.hpp"
 
-#include <Jolt/Physics/Collision/CollideShape.h>
-#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
-#include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -398,9 +395,8 @@ RoundedSegment worldGeometry(const Capsule& shape, const Transform& transform,
              position + orientation * (segment.end * size)}, checkedRadius(shape.radius) * size};
 }
 
-Geometry worldGeometry(const Collision::Shape& shape, const Transform& transform)
+Geometry worldGeometry(const Collision::Shape& shape, const Transform& transform, const dvec3& position)
 {
-    const auto position = checkedPoint(transform.position);
     const auto scale = checkedPoint(transform.scale);
     if (glm::any(glm::lessThan(scale, dvec3(0.0))))
         throw std::invalid_argument("Collider scale must be nonnegative");
@@ -546,40 +542,24 @@ PhysicsBackend::ShapePose shapePose(const Geometry& geometry)
     return std::visit([](const auto& shape) { return makePose(shape); }, geometry);
 }
 
-bool query(const Geometry& first, const Geometry& second, Contact* contact)
+bool query(const Collision::Shape& first, const Transform& firstTransform,
+           const Collision::Shape& second, const Transform& secondTransform, Contact* contact)
 {
-    PhysicsBackend::initialize();
-    const auto a = shapePose(first);
-    const auto b = shapePose(second);
-    if (a.shape && b.shape) {
-        const auto unit = JPH::Vec3::sReplicate(1.0f);
-        const auto transformA = JPH::Mat44::sRotationTranslation(a.rotation, a.center);
-        const auto transformB = JPH::Mat44::sRotationTranslation(b.rotation, b.center);
-        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> collector;
-        JPH::CollideShapeSettings settings;
-        JPH::CollisionDispatch::sCollideShapeVsShape(a.shape, b.shape, unit, unit, transformA, transformB,
-                                                     {}, {}, settings, collector);
-        if (collector.HadHit() && collector.mHit.mPenetrationDepth > settings.mCollisionTolerance &&
-            !collector.mHit.mPenetrationAxis.IsNearZero()) {
-            if (contact) {
-                const auto normal = -collector.mHit.mPenetrationAxis.Normalized();
-                contact->normal = {normal.GetX(), normal.GetY(), normal.GetZ()};
-                contact->depth = collector.mHit.mPenetrationDepth;
-            }
-            return true;
-        }
-        if (!a.shape->GetWorldSpaceBounds(transformA, unit).Overlaps(b.shape->GetWorldSpaceBounds(transformB, unit)))
-            return false;
-    }
-    // Preserve the engine's inclusive touching and zero-volume queries at the solver tolerance boundary.
-    return std::visit([&](const auto& a, const auto& b) { return query(a, b, contact); }, first, second);
+    // Keep local offsets when two small shapes share a large world translation.
+    // Only the simulator needs allocated, single-precision Jolt shapes.
+    const auto offset = checkedPoint(secondTransform.position) - checkedPoint(firstTransform.position);
+    const auto a = worldGeometry(first, firstTransform, dvec3(0));
+    const auto b = worldGeometry(second, secondTransform, offset);
+    return std::visit([&](const auto& left, const auto& right) {
+        return query(left, right, contact);
+    }, a, b);
 }
 }
 }
 
 PhysicsBackend::ShapePose PhysicsBackend::makeShape(const Collision::Shape& shape, const Transform& transform)
 {
-    return Collisions::shapePose(Collisions::worldGeometry(shape, transform));
+    return Collisions::shapePose(Collisions::worldGeometry(shape, transform, glm::dvec3(0)));
 }
 
 Collision::Collision(Shape shape) : shape_(shape) {}
@@ -594,16 +574,14 @@ CollisionType Collision::type() const noexcept
 
 bool Collision::overlaps(const Collision& other, const Transform& transform, const Transform& otherTransform) const
 {
-    return Collisions::query(Collisions::worldGeometry(shape_, transform),
-                             Collisions::worldGeometry(other.shape_, otherTransform), nullptr);
+    return Collisions::query(shape_, transform, other.shape_, otherTransform, nullptr);
 }
 
 std::optional<CollisionContact> Collision::contact(const Collision& other, const Transform& transform,
                                                    const Transform& otherTransform) const
 {
     Collisions::Contact result;
-    if (!Collisions::query(Collisions::worldGeometry(shape_, transform),
-                           Collisions::worldGeometry(other.shape_, otherTransform), &result))
+    if (!Collisions::query(shape_, transform, other.shape_, otherTransform, &result))
         return std::nullopt;
     if (result.depth > std::numeric_limits<float>::max())
         throw std::overflow_error("Collision penetration exceeds the float range");

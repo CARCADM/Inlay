@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 namespace {
+double elapsed = 0;
+
 FrameClock& engineClock()
 {
     static FrameClock clock;
@@ -82,14 +85,18 @@ Quaternion Math::fromEulerDegrees(Vector angles)
 Vector Math::toEulerDegrees(Quaternion rotation)
 {
     const Quaternion q = normalize(rotation);
-    const glm::mat3 matrix = glm::mat3_cast(glm::quat(q.w, q.x, q.y, q.z));
-    const float cosY = std::hypot(matrix[0][0], matrix[0][1]);
-    const float y = std::atan2(-matrix[0][2], cosY);
-    // Near the poles, X and Z are coupled. Choose an equivalent rotation with Z = 0.
-    if (cosY <= 1e-6f)
-        return {degrees(std::atan2(-matrix[2][1], matrix[1][1])), degrees(y), 0.0f};
-    return {degrees(std::atan2(matrix[1][2], matrix[2][2])), degrees(y),
-            degrees(std::atan2(matrix[0][1], matrix[0][0]))};
+    // Near the poles small matrix entries determine X and Z. Constructing them
+    // in float loses the relationship between the two angles through cancellation.
+    const auto unit = glm::normalize(glm::dquat(q.w, q.x, q.y, q.z));
+    const auto matrix = glm::mat3_cast(unit);
+    const double cosY = std::hypot(matrix[0][0], matrix[0][1]);
+    const double y = std::atan2(-matrix[0][2], cosY);
+    const auto angle = [](double radians) { return static_cast<float>(glm::degrees(radians)); };
+    // At gimbal lock choose an equivalent rotation with Z = 0.
+    if (cosY <= 1e-6)
+        return {angle(std::atan2(-matrix[2][1], matrix[1][1])), angle(y), 0.0f};
+    return {angle(std::atan2(matrix[1][2], matrix[2][2])), angle(y),
+            angle(std::atan2(matrix[0][1], matrix[0][0]))};
 }
 
 float Math::radians(float value) noexcept { return glm::radians(value); }
@@ -113,7 +120,8 @@ void FrameClock::reset() noexcept
 }
 double Engine::GetDeltaTime() noexcept { return engineClock().deltaTime(); }
 float Engine::GetDeltaTimeF() noexcept { return static_cast<float>(GetDeltaTime()); }
-void Engine::tickFrame() noexcept { engineClock().tick(); }
+double Engine::elapsedSeconds() noexcept { return elapsed; }
+void Engine::tickFrame() noexcept { elapsed += engineClock().tick(); }
 void Engine::resetFrame() noexcept { engineClock().reset(); }
 
 float Viewport::aspectRatio(int width, int height)
@@ -127,7 +135,15 @@ glm::mat4 Viewport::orthographic(int width, int height, float halfExtent, float 
     if (!std::isfinite(halfExtent) || halfExtent <= 0.0f ||
         !std::isfinite(nearPlane) || !std::isfinite(farPlane) || nearPlane >= farPlane)
         throw std::invalid_argument("Orthographic projection needs a positive finite extent and ordered finite depth planes");
-    const float xExtent = halfExtent * std::max(1.0f, aspect);
-    const float yExtent = halfExtent * std::max(1.0f, 1.0f / aspect);
-    return glm::ortho(-xExtent, xExtent, -yExtent, yExtent, nearPlane, farPlane);
+    // Sums and differences of finite float planes can overflow before division.
+    const double xExtent = static_cast<double>(halfExtent) * std::max(1.0f, aspect);
+    const double yExtent = static_cast<double>(halfExtent) * std::max(1.0f, 1.0f / aspect);
+    const auto projection = glm::ortho(-xExtent, xExtent, -yExtent, yExtent,
+                                       static_cast<double>(nearPlane), static_cast<double>(farPlane));
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto scale = std::abs(projection[axis][axis]);
+        if (scale > std::numeric_limits<float>::max() || static_cast<float>(scale) == 0.0f)
+            throw std::invalid_argument("Orthographic scale is outside the supported float range");
+    }
+    return glm::mat4(projection);
 }

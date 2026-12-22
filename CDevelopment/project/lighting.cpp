@@ -3,7 +3,6 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
-#include <list>
 #include <vector>
 
 namespace {
@@ -56,30 +55,36 @@ void runLightingScene()
     key.intensity = 2.4f;
     scene.addLight(key);
 
-    GameObject wall(Renderer::cube());
-    wall.renderable().transform.position = {0, 0, -1};
-    wall.renderable().transform.scale = {8.4f, 4.45f, 0.1f};
-    wall.material().baseColor = {0.034f, 0.051f, 0.085f};
-    wall.material().roughness = 0.95f;
-    wall.material().castShadows = false;
+    Scene entities;
+    const Entity wall = entities.create(Renderer::cube());
+    Transform wallPose;
+    wallPose.position = {0, 0, -1};
+    wallPose.scale = {8.4f, 4.45f, 0.1f};
+    entities.setTransform(wall, wallPose);
+    auto& wallMaterial = entities.mesh(wall).material;
+    wallMaterial.baseColor = {0.034f, 0.051f, 0.085f};
+    wallMaterial.roughness = 0.95f;
+    wallMaterial.castShadows = false;
 
     // Compute a single row of roughness values and reuse it across three materials.
     const auto ramp = Shader::load("shaders/roughness.inlay").dispatch({0, 0.2f, 0.4f, 0.6f, 0.8f, 1});
     const glm::vec3 colors[] = {{0.08f, 0.38f, 0.49f}, {0.76f, 0.78f, 0.8f}, {1, 0.47f, 0.18f}};
-    std::list<GameObject> samples;
     for (int row = 0; row < 3; ++row) {
         for (int column = 0; column < 6; ++column) {
-            auto& ball = samples.emplace_back(sphere());
-            ball.renderable().transform.position = {(column - 2.5f) * 1.28f, (row - 1) * 1.22f, 0};
-            ball.renderable().transform.scale = Vector(0.55f);
-            ball.material().baseColor = colors[row];
-            ball.material().metallic = row * 0.5f;
-            ball.material().roughness = ramp[column];
+            const Entity ball = entities.create(sphere());
+            Transform ballPose;
+            ballPose.position = {(column - 2.5f) * 1.28f, (row - 1) * 1.22f, 0};
+            ballPose.scale = Vector(0.55f);
+            entities.setTransform(ball, ballPose);
+            auto& ballMaterial = entities.mesh(ball).material;
+            ballMaterial.baseColor = colors[row];
+            ballMaterial.metallic = row * 0.5f;
+            ballMaterial.roughness = ramp[column];
         }
     }
 
     const auto marker = Shader::load("shaders/marker.inlay");
-    std::list<GameObject> lamps;
+    std::vector<Entity> lamps;
     std::vector<SceneLighting::LightId> ids;
     for (int i = 0; i < 24; ++i) {
         const bool upper = i >= 12;
@@ -90,11 +95,15 @@ void runLightingScene()
         light.range = 4;
         light.castShadows = false;
         ids.push_back(scene.addLight(light));
-        auto& lamp = lamps.emplace_back(Renderer::cube(0.105f));
-        lamp.renderable().transform.position = light.transform.position;
-        lamp.material().shader = marker;
-        lamp.material().baseColor = light.color;
-        lamp.material().castShadows = false;
+        const Entity lamp = entities.create(Renderer::cube(0.105f));
+        lamps.push_back(lamp);
+        Transform lampPose;
+        lampPose.position = light.transform.position;
+        entities.setTransform(lamp, lampPose);
+        auto& lampMaterial = entities.mesh(lamp).material;
+        lampMaterial.shader = marker;
+        lampMaterial.baseColor = light.color;
+        lampMaterial.castShadows = false;
     }
 
     bool enabled = true;
@@ -103,7 +112,7 @@ void runLightingScene()
         if (Input::GetDown(KeyCode::Escape)) break;
         if (Input::GetDown(KeyCode::Space)) {
             enabled = !enabled;
-            for (auto& lamp : lamps) lamp.setVisible(enabled);
+            for (Entity lamp : lamps) entities.setVisible(lamp, enabled);
         }
         time += Engine::GetDeltaTimeF();
         for (std::size_t i = 0; i < ids.size(); ++i) {

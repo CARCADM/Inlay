@@ -268,7 +268,7 @@ ShaderCache::ShaderCache(const std::string& label, const std::string& vertex,
         // One stable slot per asset. Bump the SiSL revision when lowering or mappings change.
         const auto asset = fs::u8path(label).lexically_normal().generic_u8string();
         const auto key = hex(digest(asset.data(), asset.size()));
-        const auto identity = key + stages + (sislSource ? "sisl430-v2" : "glsl") + driverIdentity();
+        const auto identity = key + stages + (sislSource ? "sisl430-v3" : "glsl") + driverIdentity();
         fingerprint_ = digest(identity.data(), identity.size());
         auto root = Assets::root().lexically_normal();
         if (root.filename().empty()) {

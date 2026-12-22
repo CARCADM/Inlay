@@ -6,7 +6,7 @@ import re
 root = Path(__file__).resolve().parent
 repository = root.parent
 origin = "https://github.com/CARCADM/Inlay"
-release = origin + "/releases/latest"
+release = origin + "/releases"
 
 def page(title, description, current, content, layout=""):
     links = [("index.html", "Overview"), ("lua.html", "Lua"), ("cpp.html", "C++")]
@@ -92,7 +92,7 @@ def runtime(kit, language, path, boundary, before):
         kind = "tree" if target.endswith("/") else "blob"
         return f"]({origin}/{kind}/HEAD/{kit}/{quote(target)})"
     if language == "C++":
-        reference = "### GameObjects\n" + reference
+        reference = "### Entities and components\n" + reference
     document = f"## Getting started\n\n{start}\n## API reference\n\n{reference}"
     document = re.sub(r"\]\(([^)\s]+)\)", source_link, document)
     parser = Markdown(extensions=["fenced_code", "tables", "toc"])
@@ -130,7 +130,7 @@ def main():
     pages = {
         "index.html": landing(),
         "lua.html": runtime("LuaDevelopment", "Lua", "lua.html", "## Lua API\n", ""),
-        "cpp.html": runtime("CDevelopment", "C++", "cpp.html", "### GameObjects\n", "## C++ API\n\n"),
+        "cpp.html": runtime("CDevelopment", "C++", "cpp.html", "### Entities and components\n", "## C++ API\n\n"),
     }
     for name, content in pages.items():
         (root / name).write_text(content, encoding="utf-8", newline="\n")

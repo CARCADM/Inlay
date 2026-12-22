@@ -47,7 +47,7 @@ The launcher and C++ SDK use the same renderer, physics and input code. Lua uses
 | Task | Lua scene | Native C++ scene |
 | --- | --- | --- |
 | Frame lifecycle | Start() initializes the scene and Update(dt) draws after the launcher clears. | Create a Window, poll EventBus, call beginFrame(), draw, then present(). |
-| GameObjects | GameObject.create returns a scene-owned ID. GameObject.destroy releases it. | A GameObject owns its components until destruction. |
+| Entities | Entity.create returns an ID owned by the launcher scene. | Scene::create returns an Entity owned by that scene. |
 | Transforms | Use tables with position, Euler rotation in degrees and scale. | Edit a Transform and convert Euler angles with Math::fromEulerDegrees(). |
 | Materials and assets | Set texture and shader paths on Renderer.create or Renderer.material. | Use Texture::load2D and ShaderCompiler::registerShader, then assign them to mesh.material. |
 | Input | Input.GetPressed("W") reads the launcher window. | Input::GetPressed(KeyCode::W, window.id()) can select a window. |
@@ -68,7 +68,7 @@ local angle = 0
 
 function scene.Start()
     Renderer.background({0.075, 0.115, 0.17})
-    cube = GameObject.create("cube", {color = {0.8, 0.35, 0.15}, metallic = 0.6, roughness = 0.35})
+    cube = Entity.create("cube", {color = {0.8, 0.35, 0.15}, metallic = 0.6, roughness = 0.35})
 end
 
 function scene.Update(dt)
@@ -78,7 +78,7 @@ function scene.Update(dt)
     end
     angle = angle + 30 * dt
     Renderer.camera({position = {0, 0, 4}})
-    GameObject.setTransform(cube, {rotation = {15, angle, 0}})
+    Entity.setTransform(cube, {rotation = {15, angle, 0}})
 end
 
 return {
@@ -89,49 +89,50 @@ return {
 
 One Lua state runs every `Start()` before the first frame. Create GPU resources in `Start` or later, after the launcher creates the window. Each frame the launcher polls input, clears the window, calls `Update(dt)` in script order and presents once. Time is in seconds. Minimized windows still update and skip drawing. Native errors become Lua errors. Use `pcall` to handle an expected failure.
 
-### GameObjects
+### Entities and components
 
-Use `GameObject.create(kind, meshOptions, bodyOptions)` in Start or Update. The scene registers the mesh and body automatically. The mesh uses the [Renderer options](#lua-renderer) and the body uses [Physics options](#lua-physics). Body transform fields override matching mesh fields. Use matching local dimensions. A unit cube and the default box both have side length 1.
+All scripts share the launcher scene. Replace `GameObject.create` with `Entity.create`, `GameObject.renderable` with `Entity.mesh` and `GameObject.setPhysicsObject` with `Entity.setBody` or `Entity.removeBody`. Update the launcher, runtime, packager and editor definitions together and repackage your scripts.
 
 ```lua
-local crate, ground
+local scene = {}
+local crate
 
 function scene.Start()
-    ground = GameObject.create("cube", {scale={10,1,10}, position={0,-0.5,0}},
-                               {shape="aabb", mass=0})
-    crate = GameObject.create("cube", {color={1,0.5,0.1}},
-                              {shape="obb", position={0,2,0}, friction=0.7})
-    GameObject.setAngularVelocity(crate, {0,2,0})
+    crate = Entity.create()
+    Entity.setTransform(crate, {position={0,2,0}})
+    Entity.setMesh(crate, "cube", {color={1,0.5,0.1}})
+    Entity.setBody(crate, {shape="obb", friction=0.7})
+    Entity.setAngularVelocity(crate, {0,2,0})
+    Entity.create("cube", {scale={10,1,10}, position={0,-0.5,0}}, {shape="aabb", mass=0})
 end
 
 function scene.Update(dt)
     Renderer.camera({position={0,1,6}})
     Physics.step(math.min(dt, 0.1))
-    if GameObject.hadContact(crate, ground) then
-        GameObject.setColor(crate, {0,1,0})
+    for _, id in ipairs(Entity.query("mesh", "rigidBody")) do
+        if Entity.getTransform(id).position[2] < -20 then Entity.destroy(id) end
     end
 end
+
+return {scripts={scene}}
 ```
 
-Step the scene once per update, including when several scripts or windows share it. Each step updates linked positions and rotations. The launcher draws visible objects at presentation. A separate draw call would draw the same mesh twice.
+| Entity call | Behavior |
+| --- | --- |
+| `create()` | Create an ID with an identity world transform. |
+| `create(kind, meshOptions, bodyOptions)` | Create a visible mesh and optional body. Body pose fields override matching mesh fields at creation. Use `create(nil, nil, bodyOptions)` for a physics-only entity. |
+| `alive(id)`, `destroy(id)` | Test or release an entity. Both return false for a retired ID. |
+| `query(...)` | Get a creation-ordered snapshot of IDs matching all listed components. Valid names are `"transform"`, `"mesh"` and `"rigidBody"`. An empty query returns all entities. |
+| `getTransform(id)`, `setTransform(id, changes)` | Read a table with position, quaternion and scale or patch selected fields. Moving a rigid body rebuilds its collider while preserving motion and gravity. |
+| `setMesh(id, kind, options)`, `removeMesh(id)` | Attach or replace a visible mesh using [renderer options](#lua-renderer), or detach it. |
+| `setBody(id, options)`, `removeBody(id)` | Attach or replace a rigid body using [physics options](#lua-physics), or detach it. Replacement preserves the returned body ID. |
+| `mesh(id)`, `bodyId(id)` | Borrow a handle for Renderer or Physics calls. An absent component returns nil. |
+| `setVisible(id, visible)`, `setColor(id, rgb)`, `updateMaterial(id, changes)` | Toggle draw registration, set a tint or patch a material. Hidden meshes stay attached and simulation continues. |
+| `bodyMotion`, `setVelocity`, `setAngularVelocity`, `setFriction`, `resetBody`, `hadContact` | Use the matching Physics arguments and return values with entity IDs in place of body IDs. |
 
-- Use `GameObject.create("triangle")` for a visual or `GameObject.create(nil, nil, {shape="sphere"})` for an invisible body.
-- `GameObject.getTransform(id)` returns position, quaternion and scale in a table. `GameObject.setTransform(id, changes)` patches selected fields. On a body this rebuilds the collider, preserving velocity and gravity. Use velocity for continuous movement.
-- `GameObject.setVisible(id, false)` hides a mesh while physics continues. Use true to restore drawing, including after a draw buffer purge. `setColor` and `updateMaterial` edit its surface.
-- `GameObject.bodyMotion`, `setVelocity`, `setAngularVelocity`, `setFriction`, `resetBody` and `hadContact` use the same conventions as Physics and take object IDs.
-- `GameObject.setPhysicsObject(id, options)` attaches or replaces the body. Omitted transform fields inherit the current pose. Other fields use creation defaults. Pass nil to detach physics.
-- `GameObject.destroy(id)` releases both components and returns false for a stale ID. The launcher releases surviving objects at scene shutdown.
+Attachments use the current entity pose. Set position, rotation and scale with `Entity.setTransform`. Match mesh and collider local dimensions. Removing either component keeps the last pose and returns false if already absent. `Physics.clear()` removes all rigid bodies in the scene. A query snapshot can outlive its entities, so check `Entity.alive` if earlier actions could have destroyed later results.
 
-For direct access, borrow the component IDs. A missing component returns nil. Destroy the owner with `GameObject.destroy`.
-
-```lua
-local mesh = GameObject.renderable(crate)
-local body = GameObject.bodyId(crate)
-Renderer.updateMaterial(mesh, {castShadows=false})
-Physics.setFriction(body, 0.3)
-```
-
-Direct mesh pose changes last until the next simulation write. `Physics.replaceBody(body, options)` takes a complete description and preserves the ID. `Physics.removeBody(body)` detaches one body. `Physics.clear()` removes all bodies, including standalone ones. Affected meshes keep their last pose.
+Step physics once per update across all scripts and windows. Each step publishes poses before automatic drawing. Mesh operations on an entity ID refer to its current mesh, including after replacement. Use `Entity.destroy` to release the whole entity.
 
 ### Lua windows and events
 
@@ -151,7 +152,7 @@ if Window.isOpen(preview) then
 end
 ```
 
-The primary window is selected at the start of each frame. `Window.create` keeps the current selection. `Window.select` switches the input and draw target. The launcher clears each target on its first use and presents each drawable target once. Camera and graphics settings are shared, so set the camera for each view. `Window.id()` and `Window.pixelSize()` return the selected ID and framebuffer dimensions respectively. `Window.setVSync(enabled)` returns false if the driver declines. `Window.close()` closes the selected window. Closing the main window ends the game.
+The primary window is selected at the start of each frame. `Window.create` keeps the current selection. `Window.select` switches the input and draw target. The launcher clears each target on its first use and presents each drawable target once. For separate views, select each window and call `Renderer.camera(options)` in each update. Immediate draws use the active camera. Buffered draws use the last camera set for that window during this update, falling back to the shared camera if none was set. Camera scale must be nonzero and projection values must fit in single precision. Other graphics settings are shared. `Window.id()` and `Window.pixelSize()` return the selected ID and framebuffer dimensions respectively. `Window.setVSync(enabled)` returns false if the driver declines. `Window.close()` closes the selected window. Closing the main window ends the game.
 
 The launcher polls once. `EventBus.RetrieveResults("KeyDown")` returns an ordered array of event copies. `EventBus.RetrieveLatest("KeyDown")` returns one event or `nil`. Omit the type for all events. `EventBus.HasEvents(type)` checks the current frame. Use `event.windowId` to filter windows, `event.key` and `event.isRepeat` for keys, and `Window.setTextInput(true)` with `TextInput` events for UTF-8 text.
 
@@ -182,20 +183,36 @@ Use three-number arrays for positions, scales, Euler angles in degrees and RGB c
 | Call | Behavior |
 | --- | --- |
 | `Renderer.create(kind, options)` | Returns an integer mesh ID. Options are optional and may include transform fields, material fields and dimensions. |
-| `Renderer.draw(id, transform, color)` | Draw once this frame. Omit either optional argument or pass `nil` to keep its last value. A supplied transform replaces all three transform fields. |
+| `Renderer.draw(id, transform, color)` | Draw once this frame. Omit either optional argument or pass `nil` to keep its last value. A supplied transform replaces all three transform fields. On an entity this also updates its body. |
 | `Renderer.material(id, options)` | Replace the material. An empty table restores built-in defaults. Live textures are shared by resolved path. |
 | `Renderer.setColor(id, rgb)` | Set the base color without drawing or changing other material fields. RGB components must be finite and nonnegative. |
 | `Renderer.updateMaterial(id, changes)` | Apply only the supplied material fields. Omitted textures and shader stay attached. |
-| `Renderer.updateTransform(id, changes)` | Apply only the supplied position, rotation or scale. `setTransform` replaces the entire transform. |
+| `Renderer.updateTransform(id, changes)` | Apply only the supplied position, rotation or scale. Entity IDs update all attached components. `setTransform` replaces the entire transform. |
 | `Renderer.setSampling(id, slot, changes)` | Edit sampling for `"texture"`, `"cubemap"` or any PBR map without reloading it. |
 | `Renderer.setLighting(id, changes)` | Edit the mesh's fallback directional lighting using `direction`, `color` or `ambient`. Direction is the world-space direction in which light travels. |
-| `Renderer.destroy(id)` | Release a mesh early. Returns false for a missing ID. The scene owns remaining meshes until shutdown. |
+| `Renderer.destroy(id)` | Release a standalone mesh early. Returns false for missing or entity IDs. For attached meshes, call `Entity.removeMesh(id)`. |
 | `Renderer.camera(transform)` | Set the active camera. Perspective `fov` defaults to 45 vertical degrees. Set `halfExtent` for orthographic projection. `near` and `far` default to 0.1 and 100. Reapply after resizes. |
 | `Renderer.rotate(vector, angles)` | Return a new vector rotated by Euler degrees using engine math. |
 | `Renderer.background(rgb)` | Set the next clear color. |
 | `Renderer.culling(enabled)` | Toggle backface culling, including one-sided panels. |
 
 `"triangle"` and `"cube"` accept `side` (1). `"rectangle"` accepts `width` and `height` (1 each). `"prism"` accepts `radius` (0.5), `depth` (1) and `sides` (3 to 4096, default 3). Triangles and rectangles default to unlit materials. Cubes and prisms use lighting. Set `repeatU` and `repeatV` at creation for UV scale.
+
+#### Static OBJ models
+
+Create models in `Start` or `Update`. Use `Entity.create` for automatic drawing or `Renderer.create("model", options)` with `Renderer.draw(id)` for immediate drawing.
+
+```lua
+local crate = Entity.create("model", {
+    path = "models/crate.obj",
+    color = {0.8, 0.5, 0.2},
+    position = {0, 0, -3}
+})
+```
+
+Supply your own `assets/models/crate.obj` or choose any path under `assets/`. The importer preserves the source origin, coordinates and units. It combines object and group nodes into one lit 3D mesh, triangulates polygons and reads normals and the first UV set. Missing normals are generated. If the entire file lacks UVs, the renderer generates planar coordinates. In mixed files, groups without UVs use (0, 0).
+
+Apply one material and any textures through the existing mesh options. The loader ignores MTL sidecars, points and lines. Only static OBJ files are supported. Unreadable files, unsupported extensions and files without usable faces raise errors. The model has one transform and no physics by default. Attach a primitive collider through the Entity API if needed.
 
 #### Draw buffer
 
@@ -242,7 +259,7 @@ Renderer.uvRegion(panel, {0, 0}, {0.5, 1})  -- Left half of the image.
 
 Repeated loads of a resolved path or an ordered set of cubemap faces share the live GPU image. Each slot keeps independent wrapping, filtering and mipmap settings. The cache holds weak references, so a later request reloads from disk once the last owner releases the image.
 
-Use `GameObject.updateMaterial(id, {alphaCutoff = 0.5})` to enable a cutout.
+Use `Entity.updateMaterial(id, {alphaCutoff = 0.5})` to enable a cutout.
 
 Material fields include `color`, `ambient`, `diffuse`, `specular`, `shininess`, `opacity`, `texture` (2D), `cubemap` and `shader`. A cubemap table supplies six equally sized square image paths named `positiveX`, `negativeX`, `positiveY`, `negativeY`, `positiveZ` and `negativeZ`. `Renderer.textureSize(id, "cubemap")` returns width, height and mip count or `nil` for an empty slot. Omit the slot for the 2D texture.
 
@@ -250,13 +267,47 @@ Material fields include `color`, `ambient`, `diffuse`, `specular`, `shininess`, 
 
 `Core.graphicsSettings()` returns a snapshot. `Core.setGraphicsSettings({rasterMode = "wireframe"})` changes only the specified fields. Other options include `"fill"`, `frontFace` (`"ccw"` or `"cw"`), `depthComparison` (`"less"` or `"lessEqual"`), and the booleans `depthTest`, `depthWrite` and `backfaceCulling`. These affect every window. Disabling depth or reversing face winding can hide objects or make draw order visible. `Core.resetGraphicsSettings()` restores defaults.
 
+#### Sprite sheets
+
+Use one 2D image with equal-sized frames. Frames run left to right from the top row down. Padding is the margin on **each** outer edge. Spacing is the gap **between** neighboring frames. Both use whole pixels and default to zero.
+
+For example, four columns and two rows of 32×32 sprites with two pixels of padding and one pixel of spacing require a **135×69** image. The engine subtracts both margins and all gaps before dividing each axis. Empty or fractional cells, negative margins or gaps, and nonpositive counts raise errors.
+
+Lua indices start at **1**. Create the sprite once in `Start` and keep its ID for the input handler. The launcher polls events automatically.
+
+```lua
+actor = Entity.create("rectangle", {
+    texture = "textures/walk.png",
+    spriteSheet = {columns = 4, rows = 2, padding = 2, spacing = 1, fps = 12}
+})
+```
+
+Pass either an entity ID or a standalone renderer ID to the playback functions.
+
+```lua
+Renderer.setSpriteFrameRate(actor, 0)
+Renderer.setSpriteFrame(actor, 4)  -- Fourth frame
+Renderer.stepSprite(actor)
+Renderer.backstepSprite(actor)
+local current = Renderer.spriteFrame(actor)
+Renderer.setSpriteFrameRate(actor, 12)
+```
+
+Set `frame` to choose an initial frame. Rows, columns and frame default to 1. Use `paddingX`, `paddingY`, `spacingX` and `spacingY` to override individual axes. Each material plays independently. `Renderer.updateMaterial(actor, {spriteSheet = false})` restores the whole image. Supplying a new texture resets the grid unless you supply a sheet in the same call. Other partial material edits preserve playback. Frame controls require an active sheet.
+
+Playback loops at the specified frames per second. The default rate of zero holds the current frame. Negative or nonfinite rates and out-of-range frame indices raise errors. Stepping wraps in both directions. Selecting a frame, stepping or changing speed restarts the interval on the selected frame. Manual changes during playback keep the rate.
+
+Time advances with event polling, even while the sprite is hidden or its texture is unloaded. Multiple draws and windows share a single time sample. Frame controls never upload the image. The next visible draw or cutout shadow pass can restore it.
+
+Sheet setup defaults to nearest filtering with mip filtering disabled. Linear filtering and whole-image mipmaps can blend neighboring cells. Use extruded edge pixels if you enable them. The renderable’s UV offset and scale apply **inside** the cell, so keep the resulting local UVs within 0–1. All maps using those UVs should share the same grid. Custom shaders should apply the standard UV offset and scale.
+
 #### Frustum culling
 
-Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
+Camera culling is automatic for immediate draws, registered meshes and entity meshes. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.
 
 Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.
 
-For shaders that displace vertices beyond the original bounds, pass `frustumCulling = false` in the mesh options or call `Renderer.setFrustumCulling(id, false)`. Use a renderer or GameObject ID. Pass `true` to restore camera culling. `Renderer.culling` controls triangle back faces separately.
+For shaders that displace vertices beyond the original bounds, pass `frustumCulling = false` in the mesh options or call `Renderer.setFrustumCulling(id, false)`. Use a renderer or entity ID. Pass `true` to restore camera culling. `Renderer.culling` controls triangle back faces separately.
 
 #### Hi-Z occlusion culling
 
@@ -282,16 +333,16 @@ After opening a window, use `GPUResourceManager` on the main thread. A mesh star
 ```lua
 local gpu = GPUResourceManager
 gpu.setGeometryBudget(64 * 1024 * 1024)
-local wall = GameObject.create("cube")
-GameObject.setVisible(wall, false)
+local wall = Entity.create("cube")
+Entity.setVisible(wall, false)
 gpu.unload(wall, "geometry")
 
 -- Later, preload before showing it or let the next draw upload it.
 gpu.load(wall, "geometry")
-GameObject.setVisible(wall, true)
+Entity.setVisible(wall, true)
 ```
 
-Pass a renderer or GameObject ID and `"geometry"` to `load`, `unload`, `isResident` or `sizeBytes`. Omitting the slot selects the base texture. Use `pcall(gpu.load, wall, "geometry")` to handle a failed upload before presentation.
+Pass a renderer or entity ID and `"geometry"` to `load`, `unload`, `isResident` or `sizeBytes`. Omitting the slot selects the base texture. Use `pcall(gpu.load, wall, "geometry")` to handle a failed upload before presentation.
 
 Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.
 
@@ -311,16 +362,16 @@ Call `GPUResourceManager` on the main thread after creating a window. The budget
 ```lua
 local gpu = GPUResourceManager
 gpu.setBudget(256 * 1024 * 1024) -- 256 MiB
-local wall = GameObject.create("cube", {texture = "textures/brick.png"})
-GameObject.setVisible(wall, false)
+local wall = Entity.create("cube", {texture = "textures/brick.png"})
+Entity.setVisible(wall, false)
 gpu.unload(wall)
 
 -- Later, preload before showing it to avoid a synchronous load during drawing.
 gpu.load(wall)
-GameObject.setVisible(wall, true)
+Entity.setVisible(wall, true)
 ```
 
-Use a GameObject or renderer ID for `load`, `unload`, `isResident` and `sizeBytes`. The optional second argument defaults to `"texture"` and accepts every material slot, including `"normalMap"` and `"cubemap"`. Use `gpu.unload("skybox")` for the global sky. Use `pcall(gpu.load, wall)` to catch errors before the automatic draw at presentation.
+Use an entity or renderer ID for `load`, `unload`, `isResident` and `sizeBytes`. The optional second argument defaults to `"texture"` and accepts every material slot, including `"normalMap"` and `"cubemap"`. Use `gpu.unload("skybox")` for the global sky. Use `pcall(gpu.load, wall)` to catch errors before the automatic draw at presentation.
 
 | Operation | Behavior |
 | --- | --- |
@@ -419,9 +470,9 @@ The built-in 3D shader uses a metallic-roughness Cook–Torrance model with GGX 
 Keep the first three scalars in [0, 1]. Use white emission or metallic 1 to get the full effect of the corresponding map. Base color images are sRGB. Use linear RGB values for numeric tints. Each map uses the mesh UV region. Ambient light is a simple scene color. Bloom runs on the completed scene. Environment reflections and indirect bounces are outside this model.
 
 ```lua
-local ball = GameObject.create("cube", {color = {1, 0.52, 0.18}, metallic = 1, roughness = 0.24})
-GameObject.updateMaterial(ball, {roughness = 0.7, normalMap = "textures/normal.png"})
-Renderer.setSampling(GameObject.renderable(ball), "normalMap", {wrap = "repeat"})
+local ball = Entity.create("cube", {color = {1, 0.52, 0.18}, metallic = 1, roughness = 0.24})
+Entity.updateMaterial(ball, {roughness = 0.7, normalMap = "textures/normal.png"})
+Renderer.setSampling(Entity.mesh(ball), "normalMap", {wrap = "repeat"})
 ```
 
 Each map accepts an asset-relative path. Set its field to `""` to clear it. `Renderer.textureSize` and `Renderer.setSampling` accept all map names. The old `specular` and `shininess` values remain available for custom shaders. Use `metallic` and `roughness` for the built-in shader.
@@ -429,6 +480,8 @@ Each map accepts an asset-relative path. Set its field to `""` to clear it. `Ren
 #### Shader programs
 
 ##### SiSL and disk caching
+
+Shader files must be text. Embedded null bytes in GLSL are rejected. SiSL checks literal indices against fixed bounds and rejects negative literal indices into storage buffers. For variable indices and unsized buffers, keep accesses within the bound data at runtime.
 
 Use a single asset path such as `shaders/surface.sisl` for a Simple Shader Language program. Save its stages as `assets/shaders/surface.vert.sisl` and `assets/shaders/surface.frag.sisl`. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.
 
@@ -475,7 +528,7 @@ Shader.setCacheEnabled(false) -- Optional. Omit to use the disk cache.
 local scene = {}
 function scene.Start()
     local path = Shader.load("shaders/surface.sisl")
-    GameObject.create("cube", {shader = path, texture = "TextTexture.jpg"})
+    Entity.create("cube", {shader = path, texture = "TextTexture.jpg"})
     print(Shader.cacheEnabled(), Shader.loadedFromCache(path))
 end
 return {scripts = {scene}}
@@ -538,14 +591,14 @@ Dispatch takes a nonempty array of floats and optional **workgroup counts** X, Y
 ```lua
 local program = Shader.load("shaders/example.inlay")
 assert(Shader.hasGeometry(program))
-local panel = GameObject.create("rectangle", {shader = program, color = {1, 0.4, 0.2}})
+local panel = Entity.create("rectangle", {shader = program, color = {1, 0.4, 0.2}})
 
 local kernel = Shader.load("shaders/double.inlay")
 assert(Shader.isCompute(kernel))
 local values = Shader.dispatch(kernel, {1, 2, 3})  -- {2, 4, 6}
 ```
 
-In `Start` or `Update`, `Shader.load(path)` compiles and caches an asset and returns its path. The other methods also accept paths directly. Use `Shader.hasGeometry(path)` to inspect a graphics shader and `GameObject.updateMaterial(id, {shader = path})` to select it per object. Call `pcall(Shader.load, path)` to handle failures.
+In `Start` or `Update`, `Shader.load(path)` compiles and caches an asset and returns its path. The other methods also accept paths directly. Use `Shader.hasGeometry(path)` to inspect a graphics shader and `Entity.updateMaterial(id, {shader = path})` to select it per object. Call `pcall(Shader.load, path)` to handle failures.
 
 `Shader.reload(path)` recompiles a cached program and returns its path. All materials sharing that program pick up the change on their next draw. An uncached asset loads on first use. Failures, including changes between graphics and compute, preserve the previous program.
 
@@ -675,7 +728,7 @@ end
 
 #### Scene simulation
 
-Every Lua scene has one physics world. [GameObjects](#gameobjects) synchronize poses automatically. The following example controls standalone bodies and meshes directly. The engine DLL contains the solver and the packager includes its license.
+Every Lua scene has one physics world. [Entities](#entities-and-components) synchronize poses automatically. The following example controls standalone bodies and meshes directly. The engine DLL contains the solver and the packager includes its license.
 
 ```lua
 local scene = {}
@@ -698,6 +751,8 @@ function scene.Update(dt)
     Renderer.updateTransform(mesh, {position=position, quaternion=quaternion})
 end
 ```
+
+The simulation caps linear speed at 500 units per second and angular speed at about 47.12 radians per second, including at creation. Use finite values in range. The engine rejects values that overflow solver calculations such as squared speed, inverse mass or inertia. Standalone pair queries use local offsets relative to a shared origin. World positions still have single-precision limits.
 
 The world copies each body. Zero mass creates a static collider. Dynamic bodies use gravity of −9.81 scene units/s² along Y. Spheres, capsules and oriented boxes rotate freely by default. AABBs stay axis-aligned. Set `lockRotationX`, `lockRotationY` or `lockRotationZ` to true before adding a body to block spin about those world axes. Locks constrain angular velocity and collision impulses. Set all three to keep the initial orientation.
 

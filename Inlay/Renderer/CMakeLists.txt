@@ -21,6 +21,7 @@ add_library(EngineRenderer OBJECT
     source/core.cpp
     source/framebuffer.cpp
     source/light.cpp
+    source/model.cpp
     source/occlusion.cpp
     source/renderer.cpp
     source/shader.cpp
@@ -46,7 +47,7 @@ target_include_directories(EngineRenderer
 )
 target_link_libraries(EngineRenderer
     PUBLIC Engine::Core
-    PRIVATE glad OpenGL::GL SiSL::Compiler
+    PRIVATE glad OpenGL::GL SiSL::Compiler assimp::assimp
 )
 if(WIN32)
     target_link_libraries(EngineRenderer PRIVATE bcrypt)

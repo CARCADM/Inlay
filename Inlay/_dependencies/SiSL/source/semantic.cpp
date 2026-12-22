@@ -439,6 +439,18 @@ private:
         const auto& base = node.children[0];
         const auto& offset = node.children[1];
         if (!isInteger(infer(offset))) syntaxError(offset.token, "index must be int or uint");
+        // infer() has already checked the integer literal's spelling and range.
+        // Unsized storage has no static upper bound, but a negative index is
+        // invalid there too. Unary signs can also wrap fixed-size indices.
+        const Expression* literal = &offset;
+        bool negative = false;
+        while (literal->kind == Expr::Unary) {
+            if (literal->token.text == "-") negative = !negative;
+            literal = &literal->children.front();
+        }
+        const auto value = literal->kind == Expr::Number ? std::stoul(literal->token.text) : 0;
+        if (negative && value != 0) syntaxError(offset.token, "index out of bounds");
+
         unsigned extent = 0;
         Type result;
         if (base.kind == Expr::Name) {
@@ -453,11 +465,7 @@ private:
             extent = width(type);
             result = isMatrix(type) ? "vec" + std::to_string(extent) : scalar(type);
         }
-        if ((offset.kind == Expr::Number && std::stoul(offset.token.text) >= extent) ||
-            (offset.kind == Expr::Unary && offset.token.text == "-" &&
-             offset.children[0].kind == Expr::Number)) {
-            syntaxError(offset.token, "index out of bounds");
-        }
+        if (value >= extent) syntaxError(offset.token, "index out of bounds");
         return result;
     }
 

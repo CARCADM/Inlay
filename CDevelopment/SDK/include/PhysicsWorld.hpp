@@ -18,7 +18,9 @@ public:
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
     /** @brief Copy a positive-volume body and return a world-local ID. Zero mass is static.
-     *  Set gravityFactor to zero for a flying body. Invalid shapes or motion throw. */
+     *  Set gravityFactor to zero for a flying body. Invalid shapes or motion throw.
+     *  Speed limits also apply to setters and resets. Linear speed is capped at
+     *  500 units per second and angular speed at 15 pi radians per second. */
     ENGINE_API BodyId addBody(const PhysicsObject& object, float gravityFactor = 1.0f);
     /** @brief Replace all body settings and pose, preserving the ID and any linked transform.
      *  Use for collider or mass changes. The previous body survives invalid input. */
@@ -45,12 +47,19 @@ public:
     [[nodiscard]] ENGINE_API bool hadContact(BodyId first, BodyId second) const;
 
 private:
-    friend class GameObject;
-    // Owned by a stationary GameObject. Either owner's destruction disconnects the link.
+    friend class Scene;
+    // Scene storage keeps these transform addresses stable until detachment.
     struct Link {
         PhysicsWorld* world = nullptr;
         BodyId id = 0;
         Transform* output = nullptr;
+        Transform* mirror = nullptr;
+
+        void publish(const Transform& pose) const noexcept
+        {
+            *output = pose;
+            if (mirror) *mirror = pose;
+        }
     };
     void linkBody(BodyId id, Link& link, Transform& output);
     BodyId createBody(const PhysicsObject& object, float gravityFactor);

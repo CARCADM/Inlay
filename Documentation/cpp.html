@@ -29,9 +29,10 @@
 </ul>
 </li>
 <li><a href="#api-reference">API reference</a><ul>
-<li><a href="#gameobjects">GameObjects</a></li>
+<li><a href="#entities-and-components">Entities and components</a></li>
 <li><a href="#draw-buffer">Draw buffer</a></li>
 <li><a href="#meshes">Meshes</a><ul>
+<li><a href="#static-obj-models">Static OBJ models</a></li>
 <li><a href="#custom-triangles">Custom triangles</a></li>
 </ul>
 </li>
@@ -39,6 +40,7 @@
 <li><a href="#physically-based-materials">Physically based materials</a></li>
 <li><a href="#textures">Textures</a><ul>
 <li><a href="#sampling-and-image-regions">Sampling and image regions</a></li>
+<li><a href="#sprite-sheets">Sprite sheets</a></li>
 <li><a href="#frustum-culling">Frustum culling</a></li>
 <li><a href="#hi-z-occlusion-culling">Hi-Z occlusion culling</a></li>
 <li><a href="#gpu-geometry-residency">GPU geometry residency</a></li>
@@ -78,7 +80,7 @@
             <span class="language">C++ development kit</span>
             <h1>C++ documentation</h1>
             <p>Build a native scene with the Inlay SDK and explore the C++ API.</p>
-            <a class="button" href="https://github.com/CARCADM/Inlay/releases/latest">Get the C++ kit ↗</a>
+            <a class="button" href="https://github.com/CARCADM/Inlay/releases">Get the C++ kit ↗</a>
         </header>
         <div class="reference-search" hidden>
             <label for="query">Find an API topic</label>
@@ -87,11 +89,11 @@
         </div>
         <div class="prose"><h2 id="getting-started">Getting started</h2>
 <p>Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the kit in your editor and edit <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/project/main.cpp">project/main.cpp</a> and <a href="https://github.com/CARCADM/Inlay/tree/HEAD/CDevelopment/project/assets/">project/assets/</a>. You can rename the project folder and pass its new name to the build script. The C++ workflow gives you direct control of the application loop and native APIs. Lua is Inlay's primary scene-authoring workflow and ships separately in LuaDevelopment.zip.</p>
-<p>The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake and Ninja. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.</p>
+<p>The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake 3.20 or newer and Ninja. The script uses the current x64 developer environment or discovers the toolchain with <code>vswhere</code>. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.</p>
 <pre><code class="language-powershell">.\build.bat project
 .\build\project\Game.exe
 </code></pre>
-<p>For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Recompile existing native projects with the matching headers, import library and DLL because the Material and SceneLighting layouts changed.</p>
+<p>For your own CMake target, add SDK/ to CMAKE_PREFIX_PATH, use find_package(Inlay CONFIG REQUIRED) and link Inlay::Inlay. Use a compatible x64 MSVC toolchain and Release runtime. Keep the matching engine DLL and the native runtime dependencies from Runtime/ beside the executable when moving a native build to another machine. The build script copies the matching DLLs beside the executable. Include the notices in Runtime/Licenses/ when distributing the game. Recompile with matching headers, import library and DLL. See <a href="#entities-and-components">entity migration</a>.</p>
 <p>The release starter opens an empty window. The recommended workspace is below. Put reusable implementation files in <code>src/</code>, add them to <code>add_executable</code> and place headers in <code>include/</code>. Asset subfolders are optional. The first example uses your own image.</p>
 <pre><code class="language-text">project/
     CMakeLists.txt
@@ -118,8 +120,9 @@ int main()
 
         Viewer camera;
         camera.transform.position.z = 3.0f;
-        GameObject wall(Renderer::rectangle(2.0f, 2.0f));
-        wall.material().texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;);
+        Scene scene;
+        const Entity wall = scene.create(Renderer::rectangle(2.0f, 2.0f));
+        scene.mesh(wall).material.texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;);
 
         bool flipped = false;
         while (EventBus::PollEvents()) {
@@ -131,7 +134,9 @@ int main()
             if (Input::GetDown(KeyCode::F)) {
                 flipped = !flipped;
                 const float yaw = flipped ? 180.0f : 0.0f;
-                wall.renderable().transform.rotation = Math::fromEulerDegrees({0.0f, yaw, 0.0f});
+                auto pose = scene.transform(wall);
+                pose.rotation = Math::fromEulerDegrees({0.0f, yaw, 0.0f});
+                scene.setTransform(wall, pose);
             }
 
             if (!window.beginFrame()) continue;
@@ -149,69 +154,71 @@ int main()
 <p>Create the window first and keep it alive until the meshes, textures, shaders and shader compilers have been destroyed. Use the main thread. Load assets once before the loop. Transform and material edits persist, and each <code>draw()</code> applies only to the current frame.</p>
 <p>The starter CMake project defines <code>GAME_ASSET_DIR</code> as its source directory’s <code>assets/</code> folder. In another application, pass your own asset directory to <code>Assets::setRoot()</code>. The default is <code>assets/</code> beneath the working directory. <code>Assets::resolve()</code> accepts either slash and rejects absolute paths and paths that escape the root.</p>
 <h2 id="api-reference">API reference</h2>
-<h3 id="gameobjects">GameObjects</h3>
-<p>Create a GameObject on the main thread after opening a window. It owns its mesh and automatically adds its components to the draw and physics buffers. The body supplies the initial pose when both components are present. Use matching local dimensions for the mesh and collider. Scale applies to both.</p>
-<pre><code class="language-cpp">PhysicsWorld world;
-SceneLighting lights;
-lights.addLight(Light{LightType::Directional});
-lights.activate();
-
+<h3 id="entities-and-components">Entities and components</h3>
+<p>Replace each <code>GameObject</code> variable with an <code>Entity</code> ID from a persistent <code>Scene</code>. Include <code>Inlay.hpp</code> and <code>&lt;algorithm&gt;</code> for this example and rebuild with the matching SDK and DLL. The scene owns the components. Copying or discarding an ID has no effect on their lifetime. Declare the scene after its window and use it on the main thread.</p>
+<pre><code class="language-cpp">Scene scene;
+Transform pose;
+pose.position = {0, 2, 0};
+const Entity crate = scene.create(pose);
+scene.setMesh(crate, Renderer::cube()).material.baseColor = {1, 0.5f, 0.1f};
 PhysicsObject box(Collision{Collisions::OBB{{}, Vector(0.5f), {}}});
-box.transform.position = {0, 2, 0};
-GameObject crate(world, Renderer::cube(), box);
-crate.material().baseColor = {1, 0.5f, 0.1f};
-crate.setAngularVelocity({0, 2, 0});
+const auto body = scene.setBody(crate, box);
+scene.physics().setAngularVelocity(body, {0, 2, 0});
 
-PhysicsObject floor(Collision{Collisions::AABB{Vector(-0.5f), Vector(0.5f)}}, 0);
-floor.transform.scale = {10, 1, 10};
-floor.transform.position.y = -0.5f;
-GameObject ground(world, Renderer::cube(), floor);
-
-// Once per update, with dt in seconds
-world.step(dt);
-if (crate.hadContact(ground)) crate.material().baseColor = {0, 1, 0};
-if (window.beginFrame()) window.present();
+// Inside the frame loop, after gameplay input and before presentation
+scene.step(std::min(Engine::GetDeltaTimeF(), 0.1f));
+for (Entity id : scene.query(Component::Mesh | Component::RigidBody)) {
+    if (scene.transform(id).position.y &lt; -20) scene.destroy(id);
+}
 </code></pre>
-<p>Use <code>GameObject panel(Renderer::rectangle())</code> for a visual or <code>GameObject player(world, capsule, 0.0f)</code> for an invisible controller with gravity disabled. Keep each object at a stable address. For a growing collection use <code>std::unique_ptr&lt;GameObject&gt;</code>. Destruction unregisters both components. Release mesh owners before the last window.</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
-<th>Operation</th>
-<th>Effect</th>
+<th>Scene method</th>
+<th>Behavior</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>transform()</code>, <code>setTransform(pose)</code></td>
-<td>Read the current pose or replace it. Setting a simulated pose rebuilds the collider, preserving velocity and gravity. Use velocity for continuous movement.</td>
+<td><code>create()</code>, <code>create(pose)</code>, <code>create(Renderer::cube())</code></td>
+<td>Create a transform alone or take a renderer and its initial pose.</td>
 </tr>
 <tr>
-<td><code>setVisible(false)</code></td>
-<td>Hide a mesh while its simulation continues. Use true to restore drawing, including after a draw buffer purge.</td>
+<td><code>alive(id)</code>, <code>destroy(id)</code></td>
+<td>A stale or foreign ID returns false. Destruction releases both components.</td>
 </tr>
 <tr>
-<td><code>material()</code>, <code>renderable()</code></td>
-<td>Borrow the material or mesh for direct edits. Keep the mesh in its owner. Direct mesh pose edits last until the next simulation write.</td>
+<td><code>query(required)</code></td>
+<td>Return a snapshot in creation order. Omit the filter for all entities. Combine <code>Component::Transform</code>, <code>Component::Mesh</code> and <code>Component::RigidBody</code> with the bitwise OR operator.</td>
 </tr>
 <tr>
-<td><code>setVelocity(v)</code>, <code>setAngularVelocity(w)</code>, <code>setFriction(f)</code>, <code>resetBody(p, v)</code></td>
-<td>Use the same units and rules as <a href="#physics-world">PhysicsWorld</a>.</td>
+<td><code>transform(id)</code>, <code>setTransform(id, pose)</code></td>
+<td>Read the current transform or move all components together. A body gets rebuilt with its velocities and gravity preserved. Use solver velocities for continuous motion.</td>
 </tr>
 <tr>
-<td><code>physicsObject()</code></td>
-<td>Read a detached snapshot. To change mass or shape, edit it and call <code>setPhysicsObject(world, snapshot, gravityFactor)</code>. The factor defaults to 1.</td>
+<td><code>setMesh(id, renderer)</code>, <code>removeMesh(id)</code>, <code>hasMesh(id)</code></td>
+<td>Attach or replace a visible mesh at the entity pose, detach it or check for it.</td>
 </tr>
 <tr>
-<td><code>physicsWorld()</code>, <code>bodyId()</code></td>
-<td>Access the live backend. For example, <code>world.setFriction(crate.bodyId(), 0.3f)</code>.</td>
+<td><code>mesh(id)</code>, <code>setVisible(id, visible)</code></td>
+<td>Borrow the renderer for material and mesh edits or toggle automatic drawing. Hidden meshes still match queries.</td>
 </tr>
 <tr>
-<td><code>removePhysics()</code>, <code>hasPhysics()</code>, <code>hasRenderable()</code></td>
-<td>Detach a body or inspect components. Accessing a missing component throws.</td>
+<td><code>setBody(id, description, gravityFactor)</code></td>
+<td>Attach or replace a rigid body at the entity pose. The factor defaults to 1. Replacement preserves the body ID.</td>
+</tr>
+<tr>
+<td><code>bodyId(id)</code>, <code>hasBody(id)</code>, <code>removeBody(id)</code></td>
+<td>Get the simulation ID, test membership or detach while keeping the last pose.</td>
+</tr>
+<tr>
+<td><code>physics()</code>, <code>step(seconds)</code></td>
+<td>Borrow the <a href="#physics-world">PhysicsWorld</a> or advance it once for all bodies in this scene.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>world.replaceBody(id, description, gravityFactor)</code> preserves the ID and updates the linked pose. <code>world.setTransform(id, pose)</code> changes pose and scale. <code>world.removeBody(id)</code>, <code>world.clear()</code> and world destruction detach affected bodies while keeping their meshes alive. Clearing also removes standalone bodies. Step each world once per update even with multiple windows.</p>
+<p>Use <code>scene.mesh(id).material</code> for surface edits. A borrowed mesh expires on removal, replacement or destruction. Keep the mesh in its store. Direct writes to its renderer transform affect drawing only and later pose updates overwrite them. Attachments use the current entity pose, overriding the incoming renderer or body transform. Set matching local dimensions on the mesh and collider.</p>
+<p>For solver commands, use <code>scene.physics().setVelocity(scene.bodyId(id), velocity)</code>. Direct world resets and replacements publish their poses immediately. Clearing the world detaches all rigid bodies, including those attached to entities. Access to a missing component throws. Component removal returns false when already absent. Check <code>alive</code> if another action may have destroyed a later query result.</p>
 <h3 id="draw-buffer">Draw buffer</h3>
 <p>Register a mesh once to draw it just before each drawable window swaps. Call <code>beginFrame()</code> to clear the window and <code>present()</code> when ready. Buffered draws follow immediate draws. Each presentation draws opaque and cutout 3D meshes first, then blended 3D meshes from far to near using the transformed center of each mesh’s bounds. Equal depths keep registration order. 2D meshes keep their original slots. For immediate rendering, submit opaque meshes first and blended meshes back to front. Intersecting translucent meshes may need to be split for accurate sorting. Set an active <code>SceneLighting</code> to use scene lights and <a href="#scene-shadows">automatic shadows</a> for buffered 3D meshes. Without a scene they use per-mesh fallback lighting.</p>
 <pre><code class="language-cpp">auto mesh = Renderer::rectangle();
@@ -258,6 +265,14 @@ Renderer::PurgeDrawBuffer();
 </tbody>
 </table></div>
 <p><code>renderType()</code> reports the original <code>RenderType::TwoD</code> or <code>RenderType::ThreeD</code> choice. Both use world transforms, projection, depth and culling. <code>render()</code> is an alias for <code>draw()</code>. A renderer can be moved but cannot be copied or drawn after being moved from.</p>
+<h4 id="static-obj-models">Static OBJ models</h4>
+<p>Create the model on the main thread with a current window. A standalone renderer uses <code>draw()</code> or manual registration. A scene registers an attached mesh automatically.</p>
+<pre><code class="language-cpp">Scene scene;
+const Entity crate = scene.create(Renderer::loadModel(&quot;models/crate.obj&quot;));
+scene.mesh(crate).material.baseColor = {0.8f, 0.5f, 0.2f};
+</code></pre>
+<p>Supply your own <code>assets/models/crate.obj</code> or choose any path under <code>assets/</code>. The importer preserves the source origin, coordinates and units. It combines object and group nodes into one lit 3D mesh, triangulates polygons and reads normals and the first UV set. Missing normals are generated. If the entire file lacks UVs, the renderer generates planar coordinates. In mixed files, groups without UVs use (0, 0).</p>
+<p>Apply one material and any textures through the existing mesh options. The loader ignores MTL sidecars, points and lines. Only static OBJ files are supported. Unreadable files, unsupported extensions and files without usable faces raise errors. The model has one transform and no physics by default. Attach a primitive collider through the scene API if needed.</p>
 <h4 id="custom-triangles">Custom triangles</h4>
 <p>Supply positions in local space and zero-based indices in groups of three. List each triangle counterclockwise as viewed from its front. The constructor uploads the data immediately.</p>
 <pre><code class="language-cpp">const std::vector&lt;glm::vec3&gt; points{
@@ -441,10 +456,38 @@ wall.uvRegion.scale = {0.5f, 0.5f};
 // To return to the entire image, assign wall.uvRegion = UVRegion{};
 </code></pre>
 <p>Add padding around sprites to reduce bleeding from adjacent tiles when filtering. To mirror just the picture, use <code>offset = {1, 0}</code> and <code>scale = {-1, 1}</code> on the UV region. This preserves face winding.</p>
+<h4 id="sprite-sheets">Sprite sheets</h4>
+<p>Use one 2D image with equal-sized frames. Frames run left to right from the top row down. Padding is the margin on <strong>each</strong> outer edge. Spacing is the gap <strong>between</strong> neighboring frames. Both use whole pixels and default to zero.</p>
+<p>For example, four columns and two rows of 32×32 sprites with two pixels of padding and one pixel of spacing require a <strong>135×69</strong> image. The engine subtracts both margins and all gaps before dividing each axis. Empty or fractional cells, negative margins or gaps, and nonpositive counts raise errors.</p>
+<p>C++ indices start at <strong>0</strong>. In a live window, load the image once and keep the entity alive across frames. Poll events once per application frame.</p>
+<pre><code class="language-cpp">Scene scene;
+const Entity actor = scene.create(Renderer::rectangle());
+SpriteGrid grid;
+grid.columns = 4;
+grid.rows = 2;
+grid.paddingX = grid.paddingY = 2;
+grid.spacingX = grid.spacingY = 1;
+scene.mesh(actor).material.setSpriteSheet(Texture::load2D(&quot;textures/walk.png&quot;), grid, 12.0f);
+</code></pre>
+<p>Use the same calls on a standalone renderer’s <code>material</code> field. For example, put these controls in your input handler.</p>
+<pre><code class="language-cpp">auto&amp; sheet = scene.mesh(actor).material.spriteSheet;
+sheet.setFrameRate(0);
+sheet.setFrame(3);              // Fourth frame
+sheet.step();
+sheet.backstep();
+int current = sheet.frame();
+int count = sheet.frameCount();
+float fps = sheet.frameRate();
+sheet.setFrameRate(12.0f);
+</code></pre>
+<p>A material copy shares the image and has independent playback. Assign <code>sheet = {};</code> to use the full texture. Calling <code>setSpriteSheet</code> again replaces the image and grid and starts at frame zero. For a new grid on the existing image with the current sampling settings, assign <code>SpriteSheet(image, grid, fps)</code> to the material’s <code>spriteSheet</code>. Rebuild native applications with the updated SDK and DLL because the material layout changed.</p>
+<p>Playback loops at the specified frames per second. The default rate of zero holds the current frame. Negative or nonfinite rates and out-of-range frame indices raise errors. Stepping wraps in both directions. Selecting a frame, stepping or changing speed restarts the interval on the selected frame. Manual changes during playback keep the rate.</p>
+<p>Time advances with event polling, even while the sprite is hidden or its texture is unloaded. Multiple draws and windows share a single time sample. Frame controls never upload the image. The next visible draw or cutout shadow pass can restore it.</p>
+<p>Sheet setup defaults to nearest filtering with mip filtering disabled. Linear filtering and whole-image mipmaps can blend neighboring cells. Use extruded edge pixels if you enable them. The renderable’s UV offset and scale apply <strong>inside</strong> the cell, so keep the resulting local UVs within 0–1. All maps using those UVs should share the same grid. Custom shaders should apply the standard UV offset and scale.</p>
 <h4 id="frustum-culling">Frustum culling</h4>
-<p>Camera culling is automatic for immediate draws, registered meshes and GameObjects. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.</p>
+<p>Camera culling is automatic for immediate draws, registered meshes and entity meshes. Inlay tests the transformed mesh bounds against all six camera planes before requesting geometry or material textures. A box that touches or crosses a plane stays eligible. The skybox always uses its background pass.</p>
 <p>Moving out of view keeps current allocations and registration intact. Manually unloaded resources stay unloaded until needed. A shadow redraw can request off-screen geometry inside the light view and the alpha mask for a cutout. A cached shadow can be reused while the mesh is unloaded.</p>
-<p>An explicit view-projection matrix passed to <code>draw</code> also controls its visibility test. For shaders that displace vertices beyond the original bounds, call <code>mesh.setFrustumCulling(false)</code> or <code>object.renderable().setFrustumCulling(false)</code>. Pass <code>true</code> to restore camera culling. <code>Core::setBackfaceCulling</code> controls triangle back faces separately.</p>
+<p>An explicit view-projection matrix passed to <code>draw</code> also controls its visibility test. For shaders that displace vertices beyond the original bounds, call <code>mesh.setFrustumCulling(false)</code> or <code>scene.mesh(id).setFrustumCulling(false)</code>. Pass <code>true</code> to restore camera culling. <code>Core::setBackfaceCulling</code> controls triangle back faces separately.</p>
 <h4 id="hi-z-occlusion-culling">Hi-Z occlusion culling</h4>
 <p>Enable hierarchical depth testing after creating the window, before <code>beginFrame()</code>. The setting defaults to off. It applies to each window at its next frame start. Each window keeps its own depth.</p>
 <pre><code class="language-cpp">Core::setOcclusionCulling(true);
@@ -461,15 +504,16 @@ const bool enabled = Core::occlusionCulling();
 <p>After opening a window, use <code>GPUResourceManager</code> on the main thread. A mesh starts resident. Hide it or stop drawing it before unloading if you want it to stay out of GPU memory.</p>
 <pre><code class="language-cpp">using GPU = GPUResourceManager;
 GPU::setGeometryBudget(64ull * 1024 * 1024);
-GameObject wall(Renderer::cube());
-wall.setVisible(false);
-GPU::unload(wall.renderable());
+Scene scene;
+const Entity wall = scene.create(Renderer::cube());
+scene.setVisible(wall, false);
+GPU::unload(scene.mesh(wall));
 
 // Later, preload before showing it or let the next draw upload it.
-GPU::load(wall.renderable());
-wall.setVisible(true);
+GPU::load(scene.mesh(wall));
+scene.setVisible(wall, true);
 </code></pre>
-<p>Pass a <code>Renderer</code> directly to <code>load</code>, <code>unload</code>, <code>isResident</code> or <code>sizeBytes</code>. Use <code>object.renderable()</code> for a GameObject. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.</p>
+<p>Pass a <code>Renderer</code> directly to <code>load</code>, <code>unload</code>, <code>isResident</code> or <code>sizeBytes</code>. Use <code>scene.mesh(id)</code> for an entity. Rebuild native projects against the matching SDK and DLL because the Renderer layout changed.</p>
 <p>Unloading returns true when it frees the vertex buffer, index buffer and vertex array. Materials, transforms and registration survive. A CPU copy of the final vertices and indices stays in memory for the mesh lifetime. The next draw that needs the mesh, including a shadow redraw, uploads the geometry synchronously. Residency and size queries leave the mesh unloaded.</p>
 <div class="table-scroll"><table>
 <thead>
@@ -503,14 +547,15 @@ wall.setVisible(true);
 <pre><code class="language-cpp">using GPU = GPUResourceManager;
 GPU::setBudget(256ull * 1024 * 1024); // 256 MiB
 auto brick = Texture::load2D(&quot;textures/brick.png&quot;);
-GameObject wall(Renderer::cube());
-wall.material().texture2D.image = brick;
-wall.setVisible(false);
+Scene scene;
+const Entity wall = scene.create(Renderer::cube());
+scene.mesh(wall).material.texture2D.image = brick;
+scene.setVisible(wall, false);
 GPU::unload(brick);
 
 // Later, preload before showing it to avoid a synchronous load during drawing.
 GPU::load(brick);
-wall.setVisible(true);
+scene.setVisible(wall, true);
 </code></pre>
 <p>Pass any <code>Texture</code> to <code>load</code>, <code>unload</code>, <code>isResident</code> and <code>sizeBytes</code>, including a material map or <code>Renderer::skybox().cubemap</code>. An unloaded handle still reports <code>valid()</code>. Use <code>GPU::isResident(brick)</code> to check for live GPU storage.</p>
 <div class="table-scroll"><table>
@@ -818,6 +863,7 @@ cube.draw(scene, shadows);
 <p>The existing <code>DirectionalShadowMap</code> name and <code>prepare(scene, sunId, bounds, casters, resolution)</code> overload remain available for selecting a single directional light. DrawBuffer registrations and immediate caster lists are independent. Rebuild native applications against the matching SDK headers and DLL after changes to <code>Light</code>, <code>Material</code> and <code>Renderer</code> layouts.</p>
 <h3 id="shaders">Shaders</h3>
 <h4 id="sisl-and-disk-caching">SiSL and disk caching</h4>
+<p>Shader files must be text. Embedded null bytes in GLSL are rejected. SiSL checks literal indices against fixed bounds and rejects negative literal indices into storage buffers. For variable indices and unsized buffers, keep accesses within the bound data at runtime.</p>
 <p>Use a single asset path such as <code>shaders/surface.sisl</code> for a Simple Shader Language program. Save its stages as <code>assets/shaders/surface.vert.sisl</code> and <code>assets/shaders/surface.frag.sisl</code>. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.</p>
 <p>Use <code>vec3 position</code>, <code>vec3 normal</code> and <code>vec2 texCoord</code> (or <code>uv</code>) for mesh inputs. Write <code>out vec4 clipPosition;</code>. Matching vertex outputs and fragment inputs share a name and type. Inlay supplies <code>model</code>, <code>viewProjection</code>, <code>normalMatrix</code>, <code>uvScale</code>, <code>uvOffset</code>, <code>cameraPosition</code>, <code>lightDirection</code>, <code>lightColor</code>, <code>lightAmbientColor</code> and <code>sceneAmbientColor</code>. Declare material fields directly by name, for example <code>uniform vec3 baseColor;</code> and <code>uniform float opacity;</code>. Use <code>albedo</code> or <code>surfaceTexture</code> for the base image. Other supported textures are <code>normalMap</code>, <code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code> and <code>emissiveMap</code>. Each slot uses its material sampling settings and accepts one sampler. Inlay rejects unknown uniform and texture bindings.</p>
 <p>Inlay embeds the unlit, metallic-roughness and shadow-depth SiSL shaders in the DLL. Default materials work without shader assets. Use the same bindings in custom SiSL files. Declare only the inputs you need.</p>
@@ -1096,9 +1142,10 @@ const int wheel = Input::GetMouseScroll(id);
 <p>Events include <code>type</code>, <code>windowId</code> and <code>timestampNanoseconds</code>. Keyboard and button events carry <code>key</code>, with <code>repeat</code> for keyboard repeats. Window events can carry position or size in <code>data1</code> and <code>data2</code>. Mouse events use <code>x</code>, <code>y</code>, <code>deltaX</code> and <code>deltaY</code>. Enable <code>window.setTextInput(true)</code> for UTF-8 <code>TextInput</code> events in <code>event.text</code>.</p>
 <p>Copy an <code>Event</code> if you need it after the next poll. Ranges and pointers expire at that poll or <code>EventBus::Reset()</code>, which also clears held input. Focus loss, hiding and minimizing release held controls.</p>
 <h3 id="time">Time</h3>
-<p><code>Engine::GetDeltaTime()</code> returns elapsed seconds as a double. <code>Engine::GetDeltaTimeF()</code> returns the same value as a float. All windows share the sample, and the first poll returns zero elapsed time. Multiply movement speed by this interval for frame-independent motion. Mouse delta already measures movement over the interval.</p>
+<p><code>Engine::GetDeltaTime()</code> returns elapsed seconds as a double. <code>Engine::GetDeltaTimeF()</code> returns the same value as a float. <code>Engine::elapsedSeconds()</code> accumulates these intervals across polls. All windows share the sample, and the first poll returns zero elapsed time. Multiply movement speed by this interval for frame-independent motion. Mouse delta already measures movement over the interval.</p>
 <p>For an independent timer, keep a <code>FrameClock</code> and call <code>tick()</code> when that system updates. <code>deltaTime()</code> reads the latest sample. The first tick after creation or <code>reset()</code> returns zero.</p>
 <h3 id="physics-world">Physics world</h3>
+<p>The simulation caps linear speed at 500 units per second and angular speed at about 47.12 radians per second, including at creation. Use finite values in range. The engine rejects values that overflow solver calculations such as squared speed, inverse mass or inertia. Standalone pair queries use local offsets relative to a shared origin. World positions still have single-precision limits.</p>
 <p>Include <code>Inlay.hpp</code> and keep a <code>PhysicsWorld</code> alive across frames. Use each world on a single thread. The engine DLL contains the solver. Include the bundled Jolt license with redistributed builds.</p>
 <pre><code class="language-cpp">PhysicsWorld world;
 PhysicsObject floor(Collision{Collisions::AABB{{-5, -1, -5}, {5, 0, 5}}}, 0, 0.6f);
@@ -1174,6 +1221,6 @@ if (const auto hit = player.testCollision(wall)) {
 </code></pre>
 <p><code>testCollision()</code> leaves both objects untouched. Apply <code>first</code> to the caller and <code>second</code> to the argument when you want both bodies to respond. A renderer can use the resulting transform by assignment in scene code. This is discrete, frictionless, pairwise response. Scene code owns movement, timestep management, and application of the result.</p></div>
     </article></main>
-    <footer><span>Inlay Documentation</span><a href="https://github.com/CARCADM/Inlay/releases/latest">Releases ↗</a><a href="https://github.com/CARCADM/Inlay">Source ↗</a></footer>
+    <footer><span>Inlay Documentation</span><a href="https://github.com/CARCADM/Inlay/releases">Releases ↗</a><a href="https://github.com/CARCADM/Inlay">Source ↗</a></footer>
 </body>
 </html>

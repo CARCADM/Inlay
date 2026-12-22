@@ -65,6 +65,46 @@ struct Skybox {
 /** @brief Choose the default material/shader for a custom mesh. */
 enum class RenderType { TwoD, ThreeD };
 
+/** @brief Equal-size grid with symmetric outer margins and gaps between cells, in pixels. */
+struct SpriteGrid {
+    int columns = 1, rows = 1;
+    int paddingX = 0, paddingY = 0;
+    int spacingX = 0, spacingY = 0;
+};
+
+struct UVRegion;
+
+/** @brief Per-material animation on the event clock. Default construction selects the whole texture. */
+class SpriteSheet {
+public:
+    SpriteSheet() = default;
+    /** @brief Validate a grid against a 2D image. Throws for partial or empty cells or invalid FPS. */
+    ENGINE_API SpriteSheet(const Texture& image, SpriteGrid grid, float fps = 0);
+    /** @brief Zero means no sheet. */
+    int frameCount() const noexcept { return count_; }
+    /** @brief Get the zero-based frame in top-left row-major order. Requires a configured sheet. */
+    ENGINE_API int frame() const;
+    /** @brief Select a valid zero-based index and restart its interval. Throws on invalid indices. */
+    ENGINE_API void setFrame(int index);
+    /** @brief Advance one frame, wrapping at the end. */
+    ENGINE_API void step();
+    /** @brief Move back one frame, wrapping at the start. */
+    ENGINE_API void backstep();
+    /** @brief Read the playback rate in frames per second. */
+    float frameRate() const noexcept { return fps_; }
+    /** @brief Set a finite nonnegative FPS. Zero pauses on the current frame. */
+    ENGINE_API void setFrameRate(float fps);
+    /** @brief Apply a renderable's local UV transform inside the selected cell. */
+    ENGINE_API UVRegion region(const Texture& image, const UVRegion& local) const;
+
+private:
+    SpriteGrid grid_;
+    int count_ = 0;
+    int index_ = 0;
+    float fps_ = 0;
+    double start_ = 0;
+};
+
 /** @brief Copyable per-object surface properties; assign or edit at runtime. Empty shader uses the mesh's dimensional default. */
 struct Material {
     /** @brief Managed surface shader; empty selects the mesh's dimensional default. */
@@ -105,6 +145,10 @@ struct Material {
     /** @brief Zero enables normal blending. Values in (0,1] discard lower alpha in built-in color and
      *  shadow passes and render surviving fragments as opaque. Custom shaders implement their own discard. */
     float alphaCutoff = 0.0f;
+    /** @brief Playback state for texture2D. Assign {} to use the entire image again. */
+    SpriteSheet spriteSheet;
+    /** @brief Install a 2D grid at frame zero with nearest sampling and no mip filtering. */
+    ENGINE_API void setSpriteSheet(const Texture& image, SpriteGrid grid, float fps = 0);
 };
 
 /** @brief Renderable UV transform. Select a sprite region with offset and scale in normalized coordinates. */
@@ -183,6 +227,11 @@ public:
     ENGINE_API Renderer(Renderer&& other) noexcept;
     /** @brief Unregister both meshes and transfer GPU ownership; requires a current context. */
     ENGINE_API Renderer& operator=(Renderer&& other) noexcept;
+
+    /** @brief Load an asset-relative static OBJ on the main thread with a current Window.
+     *  Merge all triangle groups into one lit mesh with one material. Ignores MTL files.
+     *  Throws for unsupported formats, unreadable assets or unusable geometry. */
+    static ENGINE_API Renderer loadModel(const std::string& filename);
 
     /** @brief Create an XY rectangle with full-image UVs. Its front faces +Z with default winding. */
     static ENGINE_API Renderer rectangle(float width = 1.0f, float height = 1.0f);

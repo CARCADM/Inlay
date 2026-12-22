@@ -36,12 +36,44 @@ struct Image {
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{nullptr, stbi_image_free};
 };
 
-Image readImage(const std::filesystem::path& path, GLint maximumSize)
+struct ImageLayout {
+    int width = 0;
+    int height = 0;
+    int levels = 0;
+    std::uint64_t bytes = 0;
+};
+
+// All cubemap faces must match. Price the whole allocation from the first
+// header so a budget failure does not require decoding up to six RGBA images.
+void checkLayout(ImageLayout& layout, int width, int height, std::size_t faces,
+                 const std::string& filename)
+{
+    if (faces > 1 && (width != height || (layout.width && width != layout.width)))
+        throw std::invalid_argument("Cubemap faces must be equally sized squares: '" + filename + "'");
+    if (layout.width) return;
+    layout.width = width;
+    layout.height = height;
+    for (;;) {
+        layout.bytes += std::uint64_t(width) * height * 4 * faces;
+        ++layout.levels;
+        if (width == 1 && height == 1) break;
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
+    }
+    if (pool.budget && layout.bytes > pool.budget - pool.used) {
+        throw std::runtime_error("Texture budget exceeded for '" + filename + "': need " +
+            std::to_string(layout.bytes) + " bytes, available " + std::to_string(pool.budget - pool.used) +
+            ". Unload textures or raise the budget before retrying.");
+    }
+}
+
+Image readImage(const std::filesystem::path& path, GLint maximumSize,
+                std::size_t faces, ImageLayout& layout)
 {
     const auto filename = path.u8string();
 
     std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) throw std::runtime_error("Could not open texture '" + path.string() + "'");
+    if (!file) throw std::runtime_error("Could not open texture '" + filename + "'");
     const auto length = file.tellg();
     if (length <= 0 || length > std::numeric_limits<int>::max())
         throw std::runtime_error("Invalid image file size for texture '" + filename + "'");
@@ -55,8 +87,9 @@ Image readImage(const std::filesystem::path& path, GLint maximumSize)
     if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()),
                                &image.width, &image.height, &channels))
         throw std::runtime_error("Could not identify image for texture '" + filename + "'");
-    if (image.width > maximumSize || image.height > maximumSize)
+    if (image.width <= 0 || image.height <= 0 || image.width > maximumSize || image.height > maximumSize)
         throw std::runtime_error("Texture exceeds graphics device size limit: '" + filename + "'");
+    checkLayout(layout, image.width, image.height, faces, filename);
     image.pixels.reset(stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
                                            &image.width, &image.height, &channels, STBI_rgb_alpha));
     if (!image.pixels) {
@@ -64,6 +97,8 @@ Image readImage(const std::filesystem::path& path, GLint maximumSize)
         throw std::runtime_error("Could not decode texture '" + filename + "': " +
                                  (reason ? reason : "unknown image error"));
     }
+    if (image.width != layout.width || image.height != layout.height)
+        throw std::runtime_error("Decoded size differs from texture header: '" + filename + "'");
     if (channels == 2 || channels == 4) {
         const auto totalBytes = static_cast<std::size_t>(image.width) * image.height * 4;
         for (std::size_t i = 3; i < totalBytes; i += 4) {
@@ -197,33 +232,14 @@ struct Texture::State {
         GLint maximumSize = 0;
         glGetIntegerv(cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maximumSize);
         bool hasAlpha = false;
+        ImageLayout layout;
         std::vector<Image> images;
+        images.reserve(paths.size());
         for (const auto& path : paths) {
-            auto image = readImage(path, maximumSize);
-            if (cube && (image.width != image.height ||
-                         (!images.empty() && image.width != images.front().width)))
-                throw std::invalid_argument("Cubemap faces must be equally sized squares: '" + path.u8string() + "'");
-            hasAlpha |= image.transparent;
-            images.push_back(std::move(image));
-        }
-        // Compute the exact RGBA8 payload, including rectangular and odd-sized mip chains.
-        int w = images.front().width;
-        int h = images.front().height;
-        int mipCount = 0;
-        std::uint64_t required = 0;
-        for (;;) {
-            required += std::uint64_t(w) * h * 4 * images.size();
-            ++mipCount;
-            if (w == 1 && h == 1) break;
-            w = std::max(1, w / 2);
-            h = std::max(1, h / 2);
+            images.push_back(readImage(path, maximumSize, paths.size(), layout));
+            hasAlpha |= images.back().transparent;
         }
         const auto filename = paths.front().u8string();
-        if (pool.budget && required > pool.budget - pool.used) {
-            throw std::runtime_error("Texture budget exceeded for '" + filename + "': need " +
-                std::to_string(required) + " bytes, available " + std::to_string(pool.budget - pool.used) +
-                ". Unload textures or raise the budget before retrying.");
-        }
 
         GLint previous = 0;
         glGetIntegerv(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &previous);
@@ -248,7 +264,7 @@ struct Texture::State {
         glGenerateMipmap(target);
         GLint generatedWidth = 0;
         glGetTexLevelParameteriv(cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : target,
-                                 mipCount - 1, GL_TEXTURE_WIDTH, &generatedWidth);
+                                 layout.levels - 1, GL_TEXTURE_WIDTH, &generatedWidth);
         glBindTexture(target, static_cast<GLuint>(previous));
         if (generatedWidth != 1) {
             glDeleteTextures(1, &pending);
@@ -259,9 +275,9 @@ struct Texture::State {
         id = pending;
         width = images.front().width;
         height = images.front().height;
-        levels = mipCount;
+        levels = layout.levels;
         transparent = hasAlpha;
-        bytes = required;
+        bytes = layout.bytes;
         pool.used += bytes;
         ++pool.count;
         windowPresentation::setTextureCleanup(shutdown);

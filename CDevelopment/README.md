@@ -6,4 +6,4 @@ The C++ kit gives you direct control of your game's loop. On Windows, open `proj
 
 ## License
 
-The first-party kit files and prebuilt Inlay runtime are distributed under the MIT License. The engine source and its SDK headers are available under MPL 2.0. Third-party components retain their own licenses in `Runtime/Licenses/`. [MIT License](LICENSE) · [Inlay source](https://github.com/CARCADM/Atlas) · [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/)
+The first-party kit files and prebuilt Inlay runtime are distributed under the MIT License. The engine source and its SDK headers are available under MPL 2.0. Third-party components retain their own licenses in `Runtime/Licenses/`. [MIT License](LICENSE) · [Inlay source](https://github.com/CARCADM/Inlay) · [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/)

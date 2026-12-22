@@ -204,6 +204,12 @@ Shader ShaderCompiler::compile(const std::string& vertex, const std::string& fra
 {
     if (!glad_glCreateShader || !glGetString(GL_VERSION))
         throw std::runtime_error(label + ": create a Window before compiling shaders");
+    // The native driver takes null-terminated source. Reject truncation before
+    // checking the cache so the parsed program always matches the asset.
+    for (const auto* source : {&vertex, &fragment, &geometry, &compute}) {
+        if (source->find('\0') != std::string::npos)
+            throw std::invalid_argument(label + ": shader source contains a null byte");
+    }
     auto state = std::make_shared<Shader::State>();
     state->program = glCreateProgram();
     if (!state->program) throw std::runtime_error(label + ": could not allocate program");
@@ -328,7 +334,7 @@ Shader ShaderCompiler::registerShader(const std::string& filename)
         return shader;
     }
     std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error("Shader '" + filename + "' could not be opened at " + path.string());
+    if (!file) throw std::runtime_error("Shader '" + filename + "' could not be opened at " + path.u8string());
     constexpr std::array<const char*, 4> names{"vertex", "fragment", "geometry", "compute"};
     std::array<std::string, 4> sources;
     std::array<bool, 4> seen{}, content{};
@@ -345,6 +351,7 @@ Shader ShaderCompiler::registerShader(const std::string& filename)
             throw std::runtime_error("Shader '" + filename + "', line " + std::to_string(lineNumber) + ": " +
                                      reason);
         };
+        if (line.find('\0') != std::string::npos) fail("shader source contains a null byte");
         if (trimmed.rfind("#stage", 0) == 0) {
             auto stage = std::find_if(names.begin(), names.end(), [&](const char* name) {
                 return trimmed == std::string("#stage ") + name;

@@ -75,7 +75,7 @@ public:
     // Select, set viewport, clear color/depth; false if closed/hidden/minimized.
     /** @brief Select, update viewport, and clear color/depth. Return false for closed, hidden, minimized, or zero-size targets. */
     ENGINE_API bool beginFrame(const glm::vec4& clearColor = {0.55f, 0.72f, 0.88f, 1.0f});
-    /** @brief Select this window, draw registered meshes if drawable, then swap. Closed windows throw logic_error. */
+    /** @brief Select this window. Draw registered meshes and swap only when drawable. Closed windows throw logic_error. */
     ENGINE_API void present();
     /** @brief Return whether the window is logically open; hidden windows still count as open. */
     bool isOpen() const noexcept { return open_; }
@@ -90,6 +90,7 @@ public:
 private:
     friend class EventBus;
     static bool processEvents();
+    static bool acceptsInput(std::uint32_t id);
     bool canDraw() const;
     struct State;
     std::unique_ptr<State> state_;

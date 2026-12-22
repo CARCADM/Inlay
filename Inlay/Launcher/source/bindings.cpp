@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <glm/gtc/matrix_transform.hpp>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -44,7 +45,7 @@ PhysicsObject body(const Options& options, Transform pose = {})
 int addBody(lua_State* lua, Bindings& scene)
 {
     const Options options(lua, 1);
-    const auto id = scene.physicsWorld.addBody(body(options), options.scalar("gravityFactor", 1));
+    const auto id = scene.entities.physics().addBody(body(options), options.scalar("gravityFactor", 1));
     lua_pushinteger(lua, static_cast<lua_Integer>(id));
     return 1;
 }
@@ -52,25 +53,25 @@ int addBody(lua_State* lua, Bindings& scene)
 int replaceBody(lua_State* lua, Bindings& scene)
 {
     const Options options(lua, 2);
-    scene.physicsWorld.replaceBody(integer(lua, 1), body(options), options.scalar("gravityFactor", 1));
+    scene.entities.physics().replaceBody(integer(lua, 1), body(options), options.scalar("gravityFactor", 1));
     return 0;
 }
 
 int clearPhysics(lua_State*, Bindings& scene)
 {
-    scene.physicsWorld.clear();
+    scene.entities.physics().clear();
     return 0;
 }
 
 int removeBody(lua_State* lua, Bindings& scene)
 {
-    lua_pushboolean(lua, scene.physicsWorld.removeBody(integer(lua, 1)));
+    lua_pushboolean(lua, scene.entities.physics().removeBody(integer(lua, 1)));
     return 1;
 }
 
 int bodyMotion(lua_State* lua, Bindings& scene)
 {
-    const auto snapshot = scene.physicsWorld.body(integer(lua, 1));
+    const auto snapshot = scene.entities.physics().body(integer(lua, 1));
     pushVector(lua, snapshot.transform.position);
     pushVector(lua, snapshot.velocity);
     pushQuaternion(lua, snapshot.transform.rotation);
@@ -80,38 +81,38 @@ int bodyMotion(lua_State* lua, Bindings& scene)
 
 int setVelocity(lua_State* lua, Bindings& scene)
 {
-    scene.physicsWorld.setVelocity(integer(lua, 1), vectorAt(lua, 2));
+    scene.entities.physics().setVelocity(integer(lua, 1), vectorAt(lua, 2));
     return 0;
 }
 
 int setAngularVelocity(lua_State* lua, Bindings& scene)
 {
-    scene.physicsWorld.setAngularVelocity(integer(lua, 1), vectorAt(lua, 2));
+    scene.entities.physics().setAngularVelocity(integer(lua, 1), vectorAt(lua, 2));
     return 0;
 }
 
 int setFriction(lua_State* lua, Bindings& scene)
 {
-    scene.physicsWorld.setFriction(integer(lua, 1), number(lua, 2));
+    scene.entities.physics().setFriction(integer(lua, 1), number(lua, 2));
     return 0;
 }
 
 int resetBody(lua_State* lua, Bindings& scene)
 {
     const auto velocity = lua_isnoneornil(lua, 3) ? Vector{} : vectorAt(lua, 3);
-    scene.physicsWorld.resetBody(integer(lua, 1), vectorAt(lua, 2), velocity);
+    scene.entities.physics().resetBody(integer(lua, 1), vectorAt(lua, 2), velocity);
     return 0;
 }
 
 int stepPhysics(lua_State* lua, Bindings& scene)
 {
-    scene.physicsWorld.step(number(lua, 1));
+    scene.entities.step(number(lua, 1));
     return 0;
 }
 
 int hadContact(lua_State* lua, Bindings& scene)
 {
-    lua_pushboolean(lua, scene.physicsWorld.hadContact(integer(lua, 1), integer(lua, 2)));
+    lua_pushboolean(lua, scene.entities.physics().hadContact(integer(lua, 1), integer(lua, 2)));
     return 1;
 }
 
@@ -174,6 +175,15 @@ std::vector<T> readArray(lua_State* lua, int index, T (*read)(lua_State*, int))
     if (!lua_istable(lua, index)) throw std::invalid_argument("Expected an array");
     index = lua_absindex(lua, index);
     const auto count = lua_rawlen(lua, index);
+    // A sparse table can have a raw length shorter than its last index. Reject
+    // unvisited elements instead of silently dropping vertices, casters or compute data.
+    lua_pushnil(lua);
+    while (lua_next(lua, index)) {
+        if (!lua_isinteger(lua, -2) || lua_tointeger(lua, -2) < 1 ||
+            static_cast<std::size_t>(lua_tointeger(lua, -2)) > count)
+            throw std::invalid_argument("Expected a dense array indexed from 1");
+        lua_pop(lua, 1);
+    }
     std::vector<T> result;
     result.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -208,6 +218,7 @@ std::vector<Vector2> texCoords(lua_State* lua, int index)
 
 Renderer geometry(const std::string& kind, const Options& options)
 {
+    if (kind == "model") return Renderer::loadModel(options.name("path"));
     if (kind == "mesh") {
         const auto type = options.name("renderType", "3D");
         if (type != "2D" && type != "3D") throw std::invalid_argument("Expected renderType 2D or 3D");
@@ -226,7 +237,7 @@ Renderer geometry(const std::string& kind, const Options& options)
         return Renderer::prism(options.scalar("radius", 0.5f), options.scalar("depth", 1),
                                static_cast<unsigned int>(sides));
     }
-    throw std::invalid_argument("Expected cube, triangle, rectangle, prism or mesh");
+    throw std::invalid_argument("Expected cube, triangle, rectangle, prism, mesh or model");
 }
 
 TextureWrap wrap(const std::string& name)
@@ -244,23 +255,30 @@ TextureFilter filter(const std::string& name)
     throw std::invalid_argument("Expected nearest or linear texture filtering");
 }
 
-TextureSampling sampling(const Options& options, TextureSampling result)
+// Read the Lua fields once per change, preserving per-slot overrides for omitted settings.
+void applySampling(const Options& options, std::initializer_list<TextureBinding*> slots)
 {
-    if (options.has("wrap"))
-        result.wrapU = result.wrapV = result.wrapW = wrap(options.name("wrap"));
-    if (options.has("wrapU")) result.wrapU = wrap(options.name("wrapU"));
-    if (options.has("wrapV")) result.wrapV = wrap(options.name("wrapV"));
-    if (options.has("wrapW")) result.wrapW = wrap(options.name("wrapW"));
-    if (options.has("minFilter")) result.minFilter = filter(options.name("minFilter"));
-    if (options.has("magFilter")) result.magFilter = filter(options.name("magFilter"));
-    if (options.has("mipmap")) {
-        const auto mipmap = options.name("mipmap");
-        if (mipmap == "disabled") result.mipmap = MipmapFilter::Disabled;
-        else if (mipmap == "nearest") result.mipmap = MipmapFilter::Nearest;
-        else if (mipmap == "linear") result.mipmap = MipmapFilter::Linear;
-        else throw std::invalid_argument("Expected mipmap linear, nearest or disabled");
+    auto set = [&](const char* key, auto member, auto parse) {
+        if (!options.has(key)) return;
+        const auto value = parse(options.name(key));
+        for (auto* slot : slots) slot->sampling.*member = value;
+    };
+    if (options.has("wrap")) {
+        const auto value = wrap(options.name("wrap"));
+        for (auto* slot : slots)
+            slot->sampling.wrapU = slot->sampling.wrapV = slot->sampling.wrapW = value;
     }
-    return result;
+    set("wrapU", &TextureSampling::wrapU, wrap);
+    set("wrapV", &TextureSampling::wrapV, wrap);
+    set("wrapW", &TextureSampling::wrapW, wrap);
+    set("minFilter", &TextureSampling::minFilter, filter);
+    set("magFilter", &TextureSampling::magFilter, filter);
+    set("mipmap", &TextureSampling::mipmap, [](const std::string& name) {
+        if (name == "disabled") return MipmapFilter::Disabled;
+        if (name == "nearest") return MipmapFilter::Nearest;
+        if (name == "linear") return MipmapFilter::Linear;
+        throw std::invalid_argument("Expected mipmap linear, nearest or disabled");
+    });
 }
 
 Texture cubemap(lua_State* lua, int index)
@@ -284,6 +302,40 @@ TextureBinding& materialSlot(Material& surface, const std::string& slot)
     throw std::invalid_argument("Unknown material texture slot: " + slot);
 }
 
+int spriteInteger(lua_State* lua, int index)
+{
+    const auto value = integer(lua, index);
+    if (value < 0 || value > std::numeric_limits<int>::max())
+        throw std::invalid_argument("Sprite values must be nonnegative 32-bit integers");
+    return static_cast<int>(value);
+}
+
+struct SheetOptions {
+    SpriteGrid grid;
+    float fps = 0;
+    int frame = 1;
+    bool enabled = false;
+};
+
+SheetOptions readSheet(lua_State* lua, int index)
+{
+    if (lua_isboolean(lua, index) && !boolean(lua, index)) return {};
+    const Options options(lua, index);
+    const int padding = options.get("padding", 0, spriteInteger);
+    const int spacing = options.get("spacing", 0, spriteInteger);
+    SheetOptions result;
+    result.enabled = true;
+    result.grid.columns = options.get("columns", 1, spriteInteger);
+    result.grid.rows = options.get("rows", 1, spriteInteger);
+    result.grid.paddingX = options.get("paddingX", padding, spriteInteger);
+    result.grid.paddingY = options.get("paddingY", padding, spriteInteger);
+    result.grid.spacingX = options.get("spacingX", spacing, spriteInteger);
+    result.grid.spacingY = options.get("spacingY", spacing, spriteInteger);
+    result.fps = options.scalar("fps", 0);
+    result.frame = options.get("frame", 1, spriteInteger);
+    return result;
+}
+
 void setSurface(Renderer& mesh, Bindings& scene, const Options& options, Material surface = {})
 {
     if (options.has("shader")) {
@@ -291,16 +343,32 @@ void setSurface(Renderer& mesh, Bindings& scene, const Options& options, Materia
         surface.shader = shader.empty() ? Shader{} : scene.shaders.registerShader(shader);
     }
     if (surface.shader.isCompute()) throw std::invalid_argument("Material requires a graphics shader");
-    for (const char* slot : {"texture", "normalMap", "metallicMap", "roughnessMap", "occlusionMap", "emissiveMap"}) {
-        auto& binding = materialSlot(surface, slot);
-        if (options.has(slot)) {
-            const auto path = options.name(slot);
-            binding.image = path.empty() ? Texture{} : Texture::load2D(path);
-        }
-        binding.sampling = sampling(options, binding.sampling);
-    }
+    auto load = [&](const char* key, TextureBinding& binding) {
+        if (!options.has(key)) return;
+        const auto path = options.name(key);
+        binding.image = path.empty() ? Texture{} : Texture::load2D(path);
+    };
+    load("texture", surface.texture2D);
+    load("normalMap", surface.normalMap);
+    load("metallicMap", surface.metallicMap);
+    load("roughnessMap", surface.roughnessMap);
+    load("occlusionMap", surface.occlusionMap);
+    load("emissiveMap", surface.emissiveMap);
     surface.cubemap.image = options.get("cubemap", surface.cubemap.image, cubemap);
-    surface.cubemap.sampling = sampling(options, surface.cubemap.sampling);
+    if (options.has("spriteSheet")) {
+        const auto sheet = options.get("spriteSheet", SheetOptions{}, readSheet);
+        if (sheet.enabled) {
+            surface.setSpriteSheet(surface.texture2D.image, sheet.grid, sheet.fps);
+            surface.spriteSheet.setFrame(sheet.frame - 1);
+        } else {
+            surface.spriteSheet = {};
+        }
+    } else if (options.has("texture")) {
+        surface.spriteSheet = {};
+    }
+    applySampling(options, {&surface.texture2D, &surface.cubemap, &surface.normalMap,
+                            &surface.metallicMap, &surface.roughnessMap, &surface.occlusionMap,
+                            &surface.emissiveMap});
     if (options.has("color")) surface.baseColor = options.vec("color").toGlm();
     if (options.has("ambient")) surface.ambientColor = options.vec("ambient").toGlm();
     if (options.has("diffuse")) surface.diffuseColor = options.vec("diffuse").toGlm();
@@ -330,13 +398,13 @@ void setSurface(Renderer& mesh, Bindings& scene, const Options& options, Materia
     mesh.material = std::move(surface);
 }
 
-Renderer makeMesh(lua_State* lua, Bindings& scene)
+Renderer makeMesh(lua_State* lua, Bindings& scene, int kind = 1)
 {
     if (!scene.window) throw std::logic_error("Create meshes in Start or Update");
-    const bool defaults = lua_isnoneornil(lua, 2);
+    const bool defaults = lua_isnoneornil(lua, kind + 1);
     if (defaults) lua_newtable(lua);
-    const Options options(lua, defaults ? -1 : 2);
-    auto mesh = geometry(text(lua, 1), options);
+    const Options options(lua, defaults ? -1 : kind + 1);
+    auto mesh = geometry(text(lua, kind), options);
     mesh.setFrustumCulling(options.flag("frustumCulling", true));
     mesh.transform = options.transform();
     mesh.uvRegion.scale = {options.scalar("repeatU", 1), options.scalar("repeatV", 1)};
@@ -353,17 +421,14 @@ int create(lua_State* lua, Bindings& scene)
     return 1;
 }
 
-// Negative IDs let object meshes share the existing renderer API without aliasing standalone IDs.
-GameObject& objectAt(Bindings& scene, lua_Integer id)
+Entity entityAt(lua_State* lua, int index = 1)
 {
-    const auto found = scene.objects.find(id);
-    if (found == scene.objects.end()) throw std::invalid_argument("Unknown or destroyed GameObject");
-    return found->second;
+    return static_cast<Entity>(integer(lua, index));
 }
 
 Renderer& meshAt(Bindings& scene, lua_Integer id)
 {
-    if (id < 0) return objectAt(scene, id).renderable();
+    if (id < 0) return scene.entities.mesh(static_cast<Entity>(id));
     const auto found = scene.meshes.find(id);
     if (found == scene.meshes.end()) throw std::invalid_argument("Unknown or destroyed mesh");
     return found->second;
@@ -374,47 +439,94 @@ Renderer& meshAt(lua_State* lua, Bindings& scene)
     return meshAt(scene, integer(lua, 1));
 }
 
-int createObject(lua_State* lua, Bindings& scene)
+int createEntity(lua_State* lua, Bindings& scene)
 {
+    if (!scene.window) throw std::logic_error("Create entities in Start or Update");
     const bool hasBody = !lua_isnoneornil(lua, 3);
-    if (!scene.window) throw std::logic_error("Create GameObjects in Start or Update");
-    const auto id = scene.nextObject--;
-    if (lua_isnoneornil(lua, 1)) {
-        if (!hasBody) throw std::invalid_argument("GameObject requires a renderable or physics body");
-        const Options options(lua, 3);
-        scene.objects.try_emplace(id, scene.physicsWorld, body(options), options.scalar("gravityFactor", 1));
-    } else {
-        auto mesh = makeMesh(lua, scene);
-        if (hasBody) {
-            const Options options(lua, 3);
-            const auto object = body(options, mesh.transform);
-            scene.objects.try_emplace(id, scene.physicsWorld, std::move(mesh), object, options.scalar("gravityFactor", 1));
-        } else {
-            scene.objects.try_emplace(id, std::move(mesh));
-        }
+    std::optional<Renderer> mesh;
+    Transform pose;
+    if (!lua_isnoneornil(lua, 1)) {
+        mesh.emplace(makeMesh(lua, scene));
+        pose = mesh->transform;
+    } else if (!lua_isnoneornil(lua, 2)) {
+        pose = Options(lua, 2).transform();
     }
-    lua_pushinteger(lua, id);
+    std::optional<PhysicsObject> rigidBody;
+    float gravity = 1;
+    if (hasBody) {
+        const Options options(lua, 3);
+        rigidBody = body(options, pose);
+        pose = rigidBody->transform;
+        gravity = options.scalar("gravityFactor", 1);
+    }
+    const auto id = scene.entities.create(pose);
+    try {
+        if (mesh) scene.entities.setMesh(id, std::move(*mesh));
+        if (rigidBody) scene.entities.setBody(id, *rigidBody, gravity);
+    } catch (...) {
+        scene.entities.destroy(id);
+        throw;
+    }
+    lua_pushinteger(lua, static_cast<lua_Integer>(id));
     return 1;
 }
 
-int destroyObject(lua_State* lua, Bindings& scene)
+int destroyEntity(lua_State* lua, Bindings& scene)
 {
-    lua_pushboolean(lua, scene.objects.erase(integer(lua, 1)) != 0);
+    lua_pushboolean(lua, scene.entities.destroy(entityAt(lua)));
     return 1;
 }
 
-int objectRenderable(lua_State* lua, Bindings& scene)
+int alive(lua_State* lua, Bindings& scene)
 {
-    const auto id = integer(lua, 1);
-    if (objectAt(scene, id).hasRenderable()) lua_pushinteger(lua, id);
+    lua_pushboolean(lua, scene.entities.alive(entityAt(lua)));
+    return 1;
+}
+
+int queryEntities(lua_State* lua, Bindings& scene)
+{
+    auto required = Component::Transform;
+    for (int i = 1; i <= lua_gettop(lua); ++i) {
+        const auto name = text(lua, i);
+        if (name == "mesh") required = required | Component::Mesh;
+        else if (name == "rigidBody") required = required | Component::RigidBody;
+        else if (name != "transform") throw std::invalid_argument("Unknown component: " + name);
+    }
+    const auto ids = scene.entities.query(required);
+    lua_createtable(lua, static_cast<int>(ids.size()), 0);
+    lua_Integer index = 1;
+    for (const auto id : ids) {
+        lua_pushinteger(lua, static_cast<lua_Integer>(id));
+        lua_rawseti(lua, -2, index++);
+    }
+    return 1;
+}
+
+int entityMesh(lua_State* lua, Bindings& scene)
+{
+    if (scene.entities.hasMesh(entityAt(lua))) lua_pushvalue(lua, 1);
     else lua_pushnil(lua);
     return 1;
 }
 
-int objectBodyId(lua_State* lua, Bindings& scene)
+int setEntityMesh(lua_State* lua, Bindings& scene)
 {
-    const auto& object = objectAt(scene, integer(lua, 1));
-    if (object.hasPhysics()) lua_pushinteger(lua, static_cast<lua_Integer>(object.bodyId()));
+    const auto id = entityAt(lua);
+    scene.entities.setMesh(id, makeMesh(lua, scene, 2));
+    return 0;
+}
+
+int removeEntityMesh(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.removeMesh(entityAt(lua)));
+    return 1;
+}
+
+int entityBodyId(lua_State* lua, Bindings& scene)
+{
+    const auto id = entityAt(lua);
+    if (scene.entities.hasBody(id))
+        lua_pushinteger(lua, static_cast<lua_Integer>(scene.entities.bodyId(id)));
     else lua_pushnil(lua);
     return 1;
 }
@@ -425,15 +537,15 @@ int setFrustumCulling(lua_State* lua, Bindings& scene)
     return 0;
 }
 
-int objectVisible(lua_State* lua, Bindings& scene)
+int entityVisible(lua_State* lua, Bindings& scene)
 {
-    objectAt(scene, integer(lua, 1)).setVisible(boolean(lua, 2));
+    scene.entities.setVisible(entityAt(lua), boolean(lua, 2));
     return 0;
 }
 
-int objectTransform(lua_State* lua, Bindings& scene)
+int entityTransform(lua_State* lua, Bindings& scene)
 {
-    const auto& pose = objectAt(scene, integer(lua, 1)).transform();
+    const auto& pose = scene.entities.transform(entityAt(lua));
     lua_createtable(lua, 0, 3);
     pushVector(lua, pose.position);
     lua_setfield(lua, -2, "position");
@@ -444,39 +556,42 @@ int objectTransform(lua_State* lua, Bindings& scene)
     return 1;
 }
 
-int setObjectTransform(lua_State* lua, Bindings& scene)
+int setEntityTransform(lua_State* lua, Bindings& scene)
 {
-    auto& object = objectAt(scene, integer(lua, 1));
-    object.setTransform(Options(lua, 2).transform(object.transform()));
+    const auto id = entityAt(lua);
+    scene.entities.setTransform(id, Options(lua, 2).transform(scene.entities.transform(id)));
     return 0;
 }
 
-int setObjectPhysics(lua_State* lua, Bindings& scene)
+int setEntityBody(lua_State* lua, Bindings& scene)
 {
-    auto& object = objectAt(scene, integer(lua, 1));
-    if (lua_isnil(lua, 2)) {
-        object.removePhysics();
-    } else {
-        const Options options(lua, 2);
-        object.setPhysicsObject(scene.physicsWorld, body(options, object.transform()), options.scalar("gravityFactor", 1));
-    }
-    return 0;
+    const Options options(lua, 2);
+    const auto id = scene.entities.setBody(entityAt(lua), body(options), options.scalar("gravityFactor", 1));
+    lua_pushinteger(lua, static_cast<lua_Integer>(id));
+    return 1;
+}
+
+int removeEntityBody(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.removeBody(entityAt(lua)));
+    return 1;
 }
 
 // Forward single-body calls through the same validation and return conventions as Physics.
 template<Operation operation>
 int withBody(lua_State* lua, Bindings& scene)
 {
-    const auto id = objectAt(scene, integer(lua, 1)).bodyId();
+    const auto id = scene.entities.bodyId(entityAt(lua));
     lua_pushinteger(lua, static_cast<lua_Integer>(id));
     lua_replace(lua, 1);
     return operation(lua, scene);
 }
 
-int objectContact(lua_State* lua, Bindings& scene)
+int entityContact(lua_State* lua, Bindings& scene)
 {
-    const auto& first = objectAt(scene, integer(lua, 1));
-    lua_pushboolean(lua, first.hadContact(objectAt(scene, integer(lua, 2))));
+    const auto first = scene.entities.bodyId(entityAt(lua));
+    const auto second = scene.entities.bodyId(entityAt(lua, 2));
+    lua_pushboolean(lua, scene.entities.physics().hadContact(first, second));
     return 1;
 }
 
@@ -540,11 +655,22 @@ int prepareDirectionalShadow(lua_State* lua, Bindings& scene)
     return 0;
 }
 
+void applyPose(lua_State* lua, Bindings& scene, const Transform& pose)
+{
+    const auto id = integer(lua, 1);
+    if (id < 0) scene.entities.setTransform(static_cast<Entity>(id), pose);
+    else meshAt(scene, id).transform = pose;
+}
+
 int draw(lua_State* lua, Bindings& scene)
 {
     auto& mesh = meshAt(lua, scene);
-    if (!lua_isnoneornil(lua, 2)) mesh.transform = Options(lua, 2).transform();
-    if (!lua_isnoneornil(lua, 3)) mesh.material.baseColor = vectorAt(lua, 3).toGlm();
+    const auto pose = lua_isnoneornil(lua, 2) ? mesh.transform : Options(lua, 2).transform();
+    const auto color = lua_isnoneornil(lua, 3) ? mesh.material.baseColor : vectorAt(lua, 3).toGlm();
+    if (glm::any(glm::lessThan(color, glm::vec3(0))))
+        throw std::invalid_argument("Base color components must be nonnegative");
+    if (!lua_isnoneornil(lua, 2)) applyPose(lua, scene, pose);
+    mesh.material.baseColor = color;
     if (scene.drawing) {
         if (mesh.renderType() == RenderType::ThreeD && scene.useSceneLights) {
             if (scene.shadowsPrepared) mesh.draw(scene.lights, scene.shadows);
@@ -574,7 +700,7 @@ int purgeDrawBuffer(lua_State*, Bindings&)
 
 int setTransform(lua_State* lua, Bindings& scene)
 {
-    meshAt(lua, scene).transform = Options(lua, 2).transform();
+    applyPose(lua, scene, Options(lua, 2).transform());
     return 0;
 }
 
@@ -604,7 +730,7 @@ int updateMaterial(lua_State* lua, Bindings& scene)
 int updateTransform(lua_State* lua, Bindings& scene)
 {
     auto& mesh = meshAt(lua, scene);
-    mesh.transform = Options(lua, 2).transform(mesh.transform);
+    applyPose(lua, scene, Options(lua, 2).transform(mesh.transform));
     return 0;
 }
 
@@ -613,7 +739,10 @@ int setSampling(lua_State* lua, Bindings& scene)
     auto& surface = meshAt(lua, scene).material;
     const auto slot = text(lua, 2);
     auto& binding = materialSlot(surface, slot);
-    binding.sampling = sampling(Options(lua, 3), binding.sampling);
+    TextureBinding updated;
+    updated.sampling = binding.sampling;
+    applySampling(Options(lua, 3), {&updated});
+    binding.sampling = updated.sampling;
     return 0;
 }
 
@@ -621,6 +750,36 @@ int destroy(lua_State* lua, Bindings& scene)
 {
     lua_pushboolean(lua, scene.meshes.erase(integer(lua, 1)) != 0);
     return 1;
+}
+
+int spriteFrame(lua_State* lua, Bindings& scene)
+{
+    lua_pushinteger(lua, meshAt(lua, scene).material.spriteSheet.frame() + 1);
+    return 1;
+}
+
+int setSpriteFrame(lua_State* lua, Bindings& scene)
+{
+    meshAt(lua, scene).material.spriteSheet.setFrame(spriteInteger(lua, 2) - 1);
+    return 0;
+}
+
+int stepSprite(lua_State* lua, Bindings& scene)
+{
+    meshAt(lua, scene).material.spriteSheet.step();
+    return 0;
+}
+
+int backstepSprite(lua_State* lua, Bindings& scene)
+{
+    meshAt(lua, scene).material.spriteSheet.backstep();
+    return 0;
+}
+
+int setSpriteFrameRate(lua_State* lua, Bindings& scene)
+{
+    meshAt(lua, scene).material.spriteSheet.setFrameRate(number(lua, 2));
+    return 0;
 }
 
 int uvRegion(lua_State* lua, Bindings& scene)
@@ -754,6 +913,18 @@ int textureSize(lua_State* lua, Bindings& scene)
     return 3;
 }
 
+glm::mat4 perspective(float fov, float aspect, float nearPlane, float farPlane)
+{
+    // Multiplying the clipping distances can overflow float before the division.
+    const auto projection = glm::perspective(glm::radians(static_cast<double>(fov)),
+        static_cast<double>(aspect), static_cast<double>(nearPlane), static_cast<double>(farPlane));
+    for (double factor : {projection[0][0], projection[1][1], projection[3][2]}) {
+        if (std::abs(factor) > std::numeric_limits<float>::max() || static_cast<float>(factor) == 0)
+            throw std::invalid_argument("Perspective projection is outside the supported float range");
+    }
+    return glm::mat4(projection);
+}
+
 int camera(lua_State* lua, Bindings& scene)
 {
     const auto size = current(scene).pixelSize();
@@ -763,15 +934,18 @@ int camera(lua_State* lua, Bindings& scene)
     const float fov = options.scalar("fov", 45);
     const auto transform = options.transform();
     const bool orthographic = options.has("halfExtent");
+    if (transform.scale.x == 0 || transform.scale.y == 0 || transform.scale.z == 0)
+        throw std::invalid_argument("Camera scale must be nonzero");
     if (nearPlane >= farPlane || (!orthographic && (nearPlane <= 0 || fov <= 0 || fov >= 180)))
         throw std::invalid_argument("Invalid camera field of view or clipping planes");
     if (size.x > 0 && size.y > 0) {
         scene.camera.projection = orthographic
             ? Viewport::orthographic(size.x, size.y, options.scalar("halfExtent", 1), nearPlane, farPlane)
-            : glm::perspective(glm::radians(fov), Viewport::aspectRatio(size.x, size.y), nearPlane, farPlane);
+            : perspective(fov, Viewport::aspectRatio(size.x, size.y), nearPlane, farPlane);
     }
     scene.camera.transform = transform;
     scene.camera.activate();
+    scene.recordCamera();
     return 0;
 }
 
@@ -802,6 +976,14 @@ Light readLight(const Options& options, Light light = {}, bool partial = false)
     if (radius < 0 || radius > 2 || light.shadowStrength < 0 || light.shadowStrength > 1 ||
         light.shadowBias < 0 || light.shadowBias > 1)
         throw std::invalid_argument("Shadow strength and bias must be in [0,1] and filter radius in [0,2]");
+    if (light.intensity < 0 || glm::any(glm::lessThan(light.color, glm::vec3(0))))
+        throw std::invalid_argument("Light intensity and color must be nonnegative");
+    if (light.type != LightType::Directional && light.range <= 0)
+        throw std::invalid_argument("Point and spot lights need a positive range");
+    if (light.type == LightType::Spot &&
+        (light.innerAngleDegrees < 0 || light.innerAngleDegrees >= light.outerAngleDegrees ||
+         light.outerAngleDegrees > 90))
+        throw std::invalid_argument("Spot lights require 0 <= inner < outer <= 90 degrees");
     light.shadowFilterRadius = static_cast<int>(radius);
     return light;
 }
@@ -951,7 +1133,10 @@ int background(lua_State* lua, Bindings& scene)
 
 int ambient(lua_State* lua, Bindings& scene)
 {
-    scene.lights.ambientColor = vectorAt(lua, 1).toGlm();
+    const auto color = vectorAt(lua, 1).toGlm();
+    if (glm::any(glm::lessThan(color, glm::vec3(0))))
+        throw std::invalid_argument("Scene ambient color must be nonnegative");
+    scene.lights.ambientColor = color;
     scene.useSceneLights = true;
     scene.lights.activate();
     return 0;
@@ -1134,6 +1319,9 @@ void Bindings::install(lua_State* lua)
         {"removeLight", invoke<removeLight>}, {"ambient", invoke<ambient>},
         {"setSkybox", invoke<setSkybox>}, {"setFrustumCulling", invoke<setFrustumCulling>},
         {"background", invoke<::background>}, {"culling", invoke<culling>}, {"rotate", invoke<rotate>},
+        {"spriteFrame", invoke<spriteFrame>}, {"setSpriteFrame", invoke<setSpriteFrame>},
+        {"stepSprite", invoke<stepSprite>}, {"backstepSprite", invoke<backstepSprite>},
+        {"setSpriteFrameRate", invoke<setSpriteFrameRate>},
         {"updateLight", invoke<updateLight>}, {"uvRegion", invoke<uvRegion>},
         {"textureSize", invoke<textureSize>}, {"setColor", invoke<setColor>},
         {"prepareShadows", invoke<prepareShadows>},
@@ -1143,16 +1331,19 @@ void Bindings::install(lua_State* lua)
         {"setSampling", invoke<setSampling>}, {"editLight", invoke<editLight>},
         {"setLighting", invoke<setLighting>}, {nullptr, nullptr}
     };
-    const luaL_Reg objects[] = {
-        {"create", invoke<createObject>}, {"destroy", invoke<destroyObject>},
-        {"renderable", invoke<objectRenderable>}, {"bodyId", invoke<objectBodyId>},
-        {"setVisible", invoke<objectVisible>}, {"setPhysicsObject", invoke<setObjectPhysics>},
-        {"getTransform", invoke<objectTransform>}, {"setTransform", invoke<setObjectTransform>},
+    const luaL_Reg entityMethods[] = {
+        {"create", invoke<createEntity>}, {"destroy", invoke<destroyEntity>},
+        {"alive", invoke<alive>}, {"query", invoke<queryEntities>},
+        {"mesh", invoke<entityMesh>}, {"bodyId", invoke<entityBodyId>},
+        {"setMesh", invoke<setEntityMesh>}, {"removeMesh", invoke<removeEntityMesh>},
+        {"setBody", invoke<setEntityBody>}, {"removeBody", invoke<removeEntityBody>},
+        {"setVisible", invoke<entityVisible>},
+        {"getTransform", invoke<entityTransform>}, {"setTransform", invoke<setEntityTransform>},
         {"setColor", invoke<setColor>}, {"updateMaterial", invoke<updateMaterial>},
         {"bodyMotion", invoke<withBody<bodyMotion>>}, {"setVelocity", invoke<withBody<setVelocity>>},
         {"setAngularVelocity", invoke<withBody<setAngularVelocity>>},
         {"setFriction", invoke<withBody<setFriction>>}, {"resetBody", invoke<withBody<resetBody>>},
-        {"hadContact", invoke<objectContact>}, {nullptr, nullptr}
+        {"hadContact", invoke<entityContact>}, {nullptr, nullptr}
     };
     const luaL_Reg physics[] = {
         {"replaceBody", invoke<replaceBody>}, {"clear", invoke<clearPhysics>},
@@ -1178,6 +1369,6 @@ void Bindings::install(lua_State* lua)
     installTable(lua, "Shader", shader);
     installTable(lua, "Renderer", renderer);
     installTable(lua, "Physics", physics);
-    installTable(lua, "GameObject", objects);
+    installTable(lua, "Entity", entityMethods);
     installTable(lua, "Core", graphics);
 }

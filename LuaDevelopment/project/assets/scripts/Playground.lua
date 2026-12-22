@@ -1,6 +1,6 @@
 ---@type InlayScript
 local Playground = {}
-local objects = {}
+local entities = {}
 local pitch, yaw, speed, looking = -9, 0, 3, false
 local flipped, culling, custom = false, true, true
 local triangle = {position = {-3.35, 2.18, -1.4}, rotation = {0, 0, 15}}
@@ -51,18 +51,20 @@ function Playground.Start()
     for i, light in ipairs(lights) do
         lightIds[i] = Renderer.addLight(light)
     end
-    objects.triangle = GameObject.create("triangle", gradient)
-    objects.panel = GameObject.create("rectangle", {texture = brick, width = 1.2, height = 1.2})
-    objects.floor = GameObject.create("cube", {
+    entities.triangle = Entity.create("triangle", gradient)
+    entities.panel = Entity.create("rectangle", {texture = brick, width = 1.2, height = 1.2})
+    entities.floor = Entity.create("cube", {
         texture = brick, wrap = "repeat", repeatU = 7, repeatV = 8, color = {0.42, 0.49, 0.54},
         castShadows = false
     }, floor)
     cube.position = dropPosition
-    objects.cube = GameObject.create("cube", {texture = brick}, cube)
-    objects.crate = GameObject.create("cube", {color = {0.9, 0.42, 0.12}}, crate)
-    objects.wall = GameObject.create("cube", nil, wall)
-    objects.player = GameObject.create(nil, nil, player)
-    objects.prism = GameObject.create("prism", {
+    entities.cube = Entity.create("cube", {texture = brick}, cube)
+    entities.crate = Entity.create("cube", {color = {0.9, 0.42, 0.12}}, crate)
+    entities.wall = Entity.create("cube", nil, wall)
+    entities.player = Entity.create()
+    Entity.setTransform(entities.player, {position = player.position})
+    Entity.setBody(entities.player, player)
+    entities.prism = Entity.create("prism", {
         radius = 0.63, depth = 0.8, sides = 5, color = {0.32, 0.29, 0.85}, shininess = 20,
         castShadows = false
     })
@@ -90,20 +92,20 @@ local function fly(dt)
     local toggleGrip = Input.GetDown("G")
     if toggleGrip then
         grip = not grip
-        GameObject.setFriction(objects.crate, grip and crate.friction or 0)
+        Entity.setFriction(entities.crate, grip and crate.friction or 0)
     end
     if toggleGrip or Input.GetDown("Space") then
-        GameObject.resetBody(objects.cube, dropPosition)
-        GameObject.setAngularVelocity(objects.cube, cube.angularVelocity)
-        GameObject.resetBody(objects.crate, cratePosition, crate.velocity)
-        GameObject.setAngularVelocity(objects.crate, crate.angularVelocity)
+        Entity.resetBody(entities.cube, dropPosition)
+        Entity.setAngularVelocity(entities.cube, cube.angularVelocity)
+        Entity.resetBody(entities.crate, cratePosition, crate.velocity)
+        Entity.setAngularVelocity(entities.crate, crate.angularVelocity)
     end
-    GameObject.setVelocity(objects.player, Renderer.rotate({x * rate, 0, z * rate}, rotation))
+    Entity.setVelocity(entities.player, Renderer.rotate({x * rate, 0, z * rate}, rotation))
     Physics.step(dt)
 
-    local p = GameObject.getTransform(objects.player).position
+    local p = Entity.getTransform(entities.player).position
     Renderer.camera({position = {p[1], p[2] + 0.65, p[3]}, rotation = rotation})
-    return GameObject.hadContact(objects.player, objects.wall)
+    return Entity.hadContact(entities.player, entities.wall)
 end
 
 ---@param dt number Elapsed seconds since the last frame.
@@ -134,15 +136,15 @@ function Playground.Update(dt)
     end
     if Input.GetDown("M") then
         custom = not custom
-        Renderer.material(GameObject.renderable(objects.triangle), custom and gradient or {})
+        Renderer.material(entities.triangle, custom and gradient or {})
     end
     triangle.position[1] = triangle.position[1] + (held("Right") - held("Left")) * dt
     prism.rotation[2] = prism.rotation[2] + 25 * dt
 
-    GameObject.setColor(objects.wall, touched and {1, 0.53, 0.13} or {0.13, 0.50, 0.43})
-    GameObject.setTransform(objects.triangle, triangle)
-    GameObject.setTransform(objects.panel, panel)
-    GameObject.setTransform(objects.prism, prism)
+    Entity.setColor(entities.wall, touched and {1, 0.53, 0.13} or {0.13, 0.50, 0.43})
+    Entity.setTransform(entities.triangle, triangle)
+    Entity.setTransform(entities.panel, panel)
+    Entity.setTransform(entities.prism, prism)
 end
 
 return Playground

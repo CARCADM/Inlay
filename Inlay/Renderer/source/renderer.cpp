@@ -46,6 +46,7 @@ struct LightBuffer {
 struct DrawBuffer {
     std::unordered_map<const SceneLighting*, LightBuffer> lightBuffers;
     std::vector<const Renderer*> meshes;
+    std::size_t removed = 0;
     const SceneLighting* scene = nullptr;
     std::unordered_map<const SceneLighting*, SceneShadows> shadowMaps;
 };
@@ -102,7 +103,7 @@ struct Mesh {
 };
 }
 
-// The heap allocation keeps the LRU entry stable when a Renderer moves into a GameObject.
+// The heap allocation keeps the LRU entry stable when a Renderer moves into a scene.
 struct Renderer::Geometry {
     struct Buffers {
         GLuint vao = 0, vbo = 0, ebo = 0;
@@ -138,6 +139,24 @@ struct Renderer::Geometry {
     std::vector<unsigned int> indices;
     glm::vec3 halfExtent{0};
     bool frustumCulling = true;
+    static constexpr std::size_t unregistered = std::numeric_limits<std::size_t>::max();
+    std::size_t drawIndex = unregistered;
+
+    // Leave holes on removal. Pack survivors in registration order before a draw
+    // or when holes fill half the registry, so churn without rendering stays bounded.
+    static void compact(DrawBuffer& buffer) noexcept
+    {
+        if (!buffer.removed) return;
+        std::size_t next = 0;
+        for (const auto* mesh : buffer.meshes) {
+            if (!mesh) continue;
+            mesh->geometry_->drawIndex = next;
+            buffer.meshes[next++] = mesh;
+        }
+        buffer.meshes.resize(next);
+        buffer.removed = 0;
+    }
+
     std::unique_ptr<Buffers> buffers;
     std::list<Geometry*>::iterator position;
 
@@ -264,6 +283,91 @@ std::uint64_t GPUResourceManager::trimGeometryTo(std::uint64_t bytes)
     return initial - state.used;
 }
 
+namespace {
+int cellSize(int pixels, int count, int padding, int spacing)
+{
+    if (count <= 0 || padding < 0 || spacing < 0)
+        throw std::invalid_argument("Sprite grid needs positive counts and nonnegative padding and spacing");
+    const auto available = pixels - 2LL * padding - (count - 1LL) * spacing;
+    if (available < count || available % count != 0)
+        throw std::invalid_argument("Sprite grid must divide the image into equal, whole-pixel frames");
+    return static_cast<int>(available / count);
+}
+}
+
+SpriteSheet::SpriteSheet(const Texture& image, SpriteGrid grid, float fps) : grid_(grid)
+{
+    if (!image.valid() || image.isCubemap())
+        throw std::invalid_argument("Sprite sheets require a 2D texture");
+    cellSize(image.width(), grid.columns, grid.paddingX, grid.spacingX);
+    cellSize(image.height(), grid.rows, grid.paddingY, grid.spacingY);
+    if (grid.rows > std::numeric_limits<int>::max() / grid.columns)
+        throw std::invalid_argument("Too many sprite frames");
+    count_ = grid.columns * grid.rows;
+    setFrameRate(fps);
+}
+
+int SpriteSheet::frame() const
+{
+    if (!count_) throw std::logic_error("Configure a sprite sheet first");
+    if (fps_ == 0) return index_;
+    const double ticks = std::floor((Engine::elapsedSeconds() - start_) * fps_);
+    return static_cast<int>(std::fmod(index_ + std::fmod(ticks, count_), count_));
+}
+
+void SpriteSheet::setFrame(int index)
+{
+    if (index < 0 || index >= count_) throw std::out_of_range("Sprite frame outside configured grid");
+    index_ = index;
+    start_ = Engine::elapsedSeconds();
+}
+
+void SpriteSheet::step()
+{
+    setFrame((frame() + 1) % count_);
+}
+
+void SpriteSheet::backstep()
+{
+    const int current = frame();
+    setFrame(current ? current - 1 : count_ - 1);
+}
+
+void SpriteSheet::setFrameRate(float fps)
+{
+    if (!std::isfinite(fps) || fps < 0) throw std::invalid_argument("Sprite FPS must be finite and nonnegative");
+    if (fps == fps_ && count_) return;
+    setFrame(frame());
+    fps_ = fps;
+}
+
+UVRegion SpriteSheet::region(const Texture& image, const UVRegion& local) const
+{
+    if (!count_) return local;
+    if (!image.valid() || image.isCubemap()) throw std::invalid_argument("Sprite sheets require a 2D texture");
+    const int width = cellSize(image.width(), grid_.columns, grid_.paddingX, grid_.spacingX);
+    const int height = cellSize(image.height(), grid_.rows, grid_.paddingY, grid_.spacingY);
+    const int current = frame();
+    const int column = current % grid_.columns;
+    // Image rows start at the top, while texture coordinates start at the bottom.
+    const int row = grid_.rows - 1 - current / grid_.columns;
+    const float x = static_cast<float>(grid_.paddingX + column * (width + 1LL * grid_.spacingX));
+    const float y = static_cast<float>(grid_.paddingY + row * (height + 1LL * grid_.spacingY));
+    const float u = static_cast<float>(width) / image.width();
+    const float v = static_cast<float>(height) / image.height();
+    return {{x / image.width() + local.offset.x * u, y / image.height() + local.offset.y * v},
+            {local.scale.x * u, local.scale.y * v}};
+}
+
+void Material::setSpriteSheet(const Texture& image, SpriteGrid grid, float fps)
+{
+    spriteSheet = SpriteSheet(image, grid, fps);
+    texture2D.image = image;
+    texture2D.sampling.minFilter = TextureFilter::Nearest;
+    texture2D.sampling.magFilter = TextureFilter::Nearest;
+    texture2D.sampling.mipmap = MipmapFilter::Disabled;
+}
+
 void Renderer::resetMaterial()
 {
     Material replacement;
@@ -284,6 +388,8 @@ Renderer::Renderer(const glm::vec3* points, std::size_t pointCount,
                    const glm::vec3* normals, RenderType type, const Vector2* texCoords)
     : type_(type)
 {
+    if (type != RenderType::TwoD && type != RenderType::ThreeD)
+        throw std::invalid_argument("Unknown mesh render type");
     if (!points || !indices || pointCount == 0 || indexCount == 0 || indexCount % 3 != 0)
         throw std::invalid_argument("Mesh requires points and triangle index triples");
     if (pointCount > static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(Vertex) ||
@@ -432,6 +538,7 @@ bool Renderer::castsShadow() const
 void Renderer::drawRegistered()
 {
     auto& buffer = drawBuffer();
+    Geometry::compact(buffer);
     const auto* scene = buffer.scene;
     const auto view = activeViewer ? activeViewer->viewMatrix() : glm::mat4(1);
     const auto projection = activeViewer ? activeViewer->projection : glm::mat4(1);
@@ -501,18 +608,21 @@ bool Renderer::RegisterRenderable(const Renderer& renderable)
 {
     if (!renderable.geometry_) throw std::logic_error("Cannot register a moved-from Renderer");
     auto& meshes = drawBuffer().meshes;
-    if (std::find(meshes.begin(), meshes.end(), &renderable) != meshes.end()) return false;
+    if (renderable.geometry_->drawIndex != Geometry::unregistered) return false;
     meshes.push_back(&renderable);
+    renderable.geometry_->drawIndex = meshes.size() - 1;
     if (meshes.size() == 1) windowPresentation::setBeforeSwap(drawRegistered);
     return true;
 }
 
 bool Renderer::RemoveRenderable(const Renderer& renderable) noexcept
 {
+    if (!renderable.geometry_ || renderable.geometry_->drawIndex == Geometry::unregistered) return false;
     auto& buffer = drawBuffer();
-    const auto entry = std::find(buffer.meshes.begin(), buffer.meshes.end(), &renderable);
-    if (entry == buffer.meshes.end()) return false;
-    buffer.meshes.erase(entry);
+    buffer.meshes[renderable.geometry_->drawIndex] = nullptr;
+    renderable.geometry_->drawIndex = Geometry::unregistered;
+    ++buffer.removed;
+    if (buffer.removed * 2 >= buffer.meshes.size()) Geometry::compact(buffer);
     if (buffer.meshes.empty()) {
         buffer.shadowMaps.clear();
         buffer.lightBuffers.clear();
@@ -525,7 +635,11 @@ void Renderer::PurgeDrawBuffer() noexcept
 {
     auto& buffer = drawBuffer();
     if (buffer.meshes.empty()) return;
+    for (const auto* mesh : buffer.meshes) {
+        if (mesh) mesh->geometry_->drawIndex = Geometry::unregistered;
+    }
     buffer.meshes.clear();
+    buffer.removed = 0;
     buffer.shadowMaps.clear();
     buffer.lightBuffers.clear();
     windowPresentation::setBeforeSwap(nullptr);
@@ -1059,8 +1173,26 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
                                          const DirectionalShadowBounds& bounds, int resolution,
                                          SceneLighting::LightId selected)
 {
+    if (scene.shadowLayerBudget < 0) throw std::invalid_argument("Shadow layer budget must be nonnegative");
     const bool hasDepth = state_ && state_->scene;
     if (state_) state_->scene = nullptr;
+
+    // Filter lights first. A scene with shadows disabled still validates borrowed
+    // mesh pointers, but needs no caster matrices, mask snapshots or GPU queries.
+    std::vector<const SceneLighting::Entry*> candidates;
+    if (scene.shadowLayerBudget > 0 && !casters.empty()) {
+        for (const auto& entry : scene.lights_) {
+            if ((!selected || entry.id == selected) && shadowsEnabled(entry.light))
+                candidates.push_back(&entry);
+        }
+    }
+    if (candidates.empty()) {
+        for (const auto* caster : casters) {
+            if (!caster || !caster->geometry_) throw std::invalid_argument("Shadow casters must be live meshes");
+        }
+        state_.reset();
+        return;
+    }
     // Keep pointers local to preparation. The cached snapshot stores only stable mesh IDs.
     std::vector<const Renderer*> meshes;
     meshes.reserve(casters.size());
@@ -1079,7 +1211,7 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
                 throw std::invalid_argument("Invalid cutout texture type");
             entry.cutoff = material.alphaCutoff;
             entry.opacity = material.opacity;
-            entry.uv = caster->uvRegion;
+            entry.uv = material.spriteSheet.region(material.texture2D.image, caster->uvRegion);
             entry.surface = {material.texture2D.image.state_, material.texture2D.sampling,
                              material.texture2D.image.revision()};
             entry.cube = {material.cubemap.image.state_, material.cubemap.sampling,
@@ -1088,23 +1220,17 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         eligible.push_back(std::move(entry));
     }
 
-    if (scene.shadowLayerBudget < 0) throw std::invalid_argument("Shadow layer budget must be nonnegative");
-    GLint layerLimit = 0;
-    if (!eligible.empty() && scene.shadowLayerBudget > 0) {
-        if (!glad_glBindFramebuffer || !glGetString(GL_VERSION))
-            throw std::logic_error("Preparing shadows requires a current Window");
-        glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layerLimit);
-        layerLimit = std::min(layerLimit, scene.shadowLayerBudget);
+    if (eligible.empty()) {
+        state_.reset();
+        return;
     }
+    if (!glad_glBindFramebuffer || !glGetString(GL_VERSION))
+        throw std::logic_error("Preparing shadows requires a current Window");
+    GLint layerLimit = 0;
+    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layerLimit);
+    layerLimit = std::min(layerLimit, scene.shadowLayerBudget);
     int layers = 0;
     std::vector<ShadowView> views;
-    std::vector<const SceneLighting::Entry*> candidates;
-    if (layerLimit > 0) {
-        for (const auto& entry : scene.lights_) {
-            if ((!selected || entry.id == selected) && shadowsEnabled(entry.light))
-                candidates.push_back(&entry);
-        }
-    }
     std::stable_sort(candidates.begin(), candidates.end(), [](const auto* a, const auto* b) {
         return a->light.shadowPriority > b->light.shadowPriority;
     });
@@ -1118,7 +1244,7 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         views.push_back(view);
         layers += faces;
     }
-    if (!layers || eligible.empty()) {
+    if (!layers) {
         state_.reset();
         return;
     }
@@ -1203,7 +1329,7 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         glClear(GL_DEPTH_BUFFER_BIT);
         glUniformMatrix4fv(viewLocation, 1, GL_FALSE, glm::value_ptr(matrix));
         for (std::size_t i = 0; i < eligible.size(); ++i) {
-            const auto& caster = eligible[i];
+            auto& caster = eligible[i];
             const auto& mesh = *meshes[i];
             if (!intersectsFrustum(matrix * caster.model, mesh.localCenter_, mesh.geometry_->halfExtent)) continue;
             GPUResourceManager::load(mesh);
@@ -1212,10 +1338,14 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
             glUniform1f(cutoffLocation, caster.cutoff);
             if (caster.cutoff > 0) {
                 glUniform1f(shader.location("material.opacity"), caster.opacity);
-                glUniform2f(shader.location("uvOffset"), caster.uv.offset.x, caster.uv.offset.y);
-                glUniform2f(shader.location("uvScale"), caster.uv.scale.x, caster.uv.scale.y);
                 caster.surface.bind(images, 0, shader.location("hasTexture2D"), false);
                 caster.cube.bind(images, 1, shader.location("hasCubemap"), true);
+                // A mask restored by this light view may have changed dimensions.
+                if (mesh.material.spriteSheet.frameCount()) {
+                    caster.uv = mesh.material.spriteSheet.region(mesh.material.texture2D.image, mesh.uvRegion);
+                }
+                glUniform2f(shader.location("uvOffset"), caster.uv.offset.x, caster.uv.offset.y);
+                glUniform2f(shader.location("uvScale"), caster.uv.scale.x, caster.uv.scale.y);
             }
             mesh.geometry_->draw();
         }
@@ -1232,11 +1362,15 @@ void Shader::State::uploadUniforms(const Renderer& mesh, const glm::mat4& viewPr
     const GLint normalLocation = location("normalMatrix");
     glm::mat3 normalMatrix(1.0f);
     if (normalLocation >= 0) {
-        const glm::mat3 basis(model);
-        const float determinant = glm::determinant(basis);
-        if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12f)
-            throw std::invalid_argument("Lit mesh transform must be invertible to transform normals");
-        normalMatrix = glm::transpose(glm::inverse(basis));
+        // Transform has rotation and scale but no shear. Its inverse transpose
+        // is R * inverse(S). A determinant threshold rejects valid small meshes.
+        const auto scale = mesh.transform.scale.toGlm();
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!scale[axis] || !std::isfinite(1.0f / scale[axis]))
+                throw std::invalid_argument("Lit mesh scale must have a finite inverse");
+            const auto rotation = glm::vec3(model[axis]) / scale[axis];
+            normalMatrix[axis] = rotation / scale[axis];
+        }
     }
 
     // OpenGL ignores location -1, so shaders may omit any unused inputs.
@@ -1245,8 +1379,9 @@ void Shader::State::uploadUniforms(const Renderer& mesh, const glm::mat4& viewPr
     glUniformMatrix4fv(location("model"), 1, GL_FALSE, glm::value_ptr(model));
     glUniformMatrix4fv(location("viewProjection"), 1, GL_FALSE, glm::value_ptr(viewProjection));
     glUniformMatrix3fv(normalLocation, 1, GL_FALSE, glm::value_ptr(normalMatrix));
-    glUniform2f(location("uvOffset"), mesh.uvRegion.offset.x, mesh.uvRegion.offset.y);
-    glUniform2f(location("uvScale"), mesh.uvRegion.scale.x, mesh.uvRegion.scale.y);
+    const auto uv = mesh.material.spriteSheet.region(mesh.material.texture2D.image, mesh.uvRegion);
+    glUniform2f(location("uvOffset"), uv.offset.x, uv.offset.y);
+    glUniform2f(location("uvScale"), uv.scale.x, uv.scale.y);
 
     const auto setVector = [&](const char* name, const glm::vec3& value) {
         glUniform3fv(location(name), 1, glm::value_ptr(value));
@@ -1414,6 +1549,11 @@ void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& vie
     if (!shader.valid())
         shader = type_ == RenderType::TwoD ? ShaderCompiler::builtin2D() : ShaderCompiler::builtin3D();
     const auto& state = *shader.state_;
+    // Reloads can change the grid dimensions. Resolve the image only after both
+    // camera tests, before computing the UV uniforms for the first visible frame.
+    if (material.spriteSheet.frameCount() && state.location("surfaceTexture") >= 0 &&
+        !GPUResourceManager::isResident(surface.image))
+        GPUResourceManager::load(surface.image);
     if (scene && !buffered) prepareSceneLights(*scene, shadows);
     ScopedStorageBinding lightBinding(0, scene && state.sceneBuffer ?
         drawBuffer().lightBuffers.at(scene).gpu.name() : 0);

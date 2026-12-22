@@ -220,6 +220,18 @@ function Shader.hasGeometry(path) end
 function Shader.dispatch(path, values, groupsX, groupsY, groupsZ) end
 
 ---@alias InlayTextureSlot "texture"|"cubemap"|"normalMap"|"metallicMap"|"roughnessMap"|"occlusionMap"|"emissiveMap"
+---@class InlaySpriteSheet
+---@field columns? integer Positive column count, default 1.
+---@field rows? integer Positive row count, default 1.
+---@field padding? integer Outer margin on each edge in pixels.
+---@field spacing? integer Gap between cells in pixels.
+---@field paddingX? integer Override horizontal padding.
+---@field paddingY? integer Override vertical padding.
+---@field spacingX? integer Override horizontal spacing.
+---@field spacingY? integer Override vertical spacing.
+---@field fps? number Frames per second, default 0 (paused).
+---@field frame? integer Initial frame, starting at 1 in the top-left corner.
+
 ---@class InlayMaterial : InlaySampling
 ---@field metallic? number Metallic fraction, 0 to 1. Defaults to 0.
 ---@field roughness? number Perceptual roughness, 0 to 1. Defaults to 0.5.
@@ -243,6 +255,7 @@ function Shader.dispatch(path, values, groupsX, groupsY, groupsZ) end
 ---@field receiveShadows? boolean Apply scene shadows to a 3D mesh. Defaults to true.
 ---@field shader? string Shader path relative to assets/.
 ---@field texture? string 2D image path relative to assets/.
+---@field spriteSheet? InlaySpriteSheet|false Configure the texture grid or clear it with false.
 ---@field cubemap? InlayCubemap|false Six square images under assets/. False clears this slot.
 
 ---@class InlaySampling
@@ -264,6 +277,7 @@ function Shader.dispatch(path, values, groupsX, groupsY, groupsZ) end
 ---@field depth? number Prism depth.
 ---@field repeatU? number Horizontal UV scale.
 ---@field repeatV? number Vertical UV scale.
+---@field path? string Asset-relative static OBJ path for kind "model".
 ---@field points? InlayVector3[] Custom mesh vertices.
 ---@field indices? integer[] One-based triangle indices.
 ---@field normals? InlayVector3[] One per vertex.
@@ -332,24 +346,24 @@ function GPUResourceManager.geometryCount() end
 function GPUResourceManager.trimGeometryTo(bytes) end
 
 ---Upload the assigned image or mesh now. Empty slots and failed uploads raise errors.
----@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param id integer|"skybox" Renderer or entity ID, or the global skybox.
 ---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
 function GPUResourceManager.load(id, slot) end
 
 ---Release an image or mesh until the next load or draw.
----@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param id integer|"skybox" Renderer or entity ID, or the global skybox.
 ---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
 ---@return boolean released
 function GPUResourceManager.unload(id, slot) end
 
 ---Inspect residency without requesting an upload.
----@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param id integer|"skybox" Renderer or entity ID, or the global skybox.
 ---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
 ---@return boolean resident
 function GPUResourceManager.isResident(id, slot) end
 
 ---Read the last uploaded size, even when unloaded.
----@param id integer|"skybox" Renderer or GameObject ID, or the global skybox.
+---@param id integer|"skybox" Renderer or entity ID, or the global skybox.
 ---@param slot? InlayTextureSlot|"geometry" Defaults to texture. Geometry requires a mesh or object ID.
 ---@return integer bytes
 function GPUResourceManager.sizeBytes(id, slot) end
@@ -357,7 +371,7 @@ function GPUResourceManager.sizeBytes(id, slot) end
 Renderer = {}
 
 ---Upload a mesh in Start or Update. Keep the returned ID for later draws.
----@param kind "cube"|"prism"|"triangle"|"rectangle"|"mesh"
+---@param kind "cube"|"prism"|"triangle"|"rectangle"|"mesh"|"model"
 ---@param options? InlayMeshOptions
 ---@return InlayMeshId
 function Renderer.create(kind, options) end
@@ -452,6 +466,29 @@ function Renderer.setShadowBounds(options) end
 ---@param changes InlayFallbackLighting
 function Renderer.setLighting(id, changes) end
 
+---Read the current one-based frame on a standalone mesh or entity.
+---@param id InlayMeshId
+---@return integer
+function Renderer.spriteFrame(id) end
+
+---Select a frame and restart its interval.
+---@param id InlayMeshId
+---@param frame integer
+function Renderer.setSpriteFrame(id, frame) end
+
+---Advance by one frame with wraparound.
+---@param id InlayMeshId
+function Renderer.stepSprite(id) end
+
+---Rewind by one frame with wraparound.
+---@param id InlayMeshId
+function Renderer.backstepSprite(id) end
+
+---Set automatic playback speed. Zero pauses.
+---@param id InlayMeshId
+---@param fps number
+function Renderer.setSpriteFrameRate(id, fps) end
+
 ---Set normalized bottom-left UV offset and size without reloading the texture.
 ---@param id InlayMeshId
 ---@param offset InlayVector2
@@ -464,7 +501,8 @@ function Renderer.uvRegion(id, offset, scale) end
 ---@return integer? width, integer? height, integer? levels
 function Renderer.textureSize(id, slot) end
 
----Activate the supplied camera for following draws. Reapply after resizes.
+---Activate the camera for immediate draws and this window's buffered draws this update.
+---Set it per view each update. Windows without an override use the shared camera.
 ---@param options InlayCamera
 function Renderer.camera(options) end
 
@@ -490,7 +528,7 @@ function Renderer.setSkybox(settings) end
 function Renderer.background(rgb) end
 
 ---Disable camera culling for shaders that displace geometry beyond its bounds.
----@param id integer Renderer or GameObject ID.
+---@param id integer Renderer or entity ID.
 ---@param enabled boolean
 function Renderer.setFrustumCulling(id, enabled) end
 
@@ -616,104 +654,131 @@ function Core.resetGraphicsSettings() end
 ---@field first InlayResponse
 ---@field second InlayResponse
 
----@alias InlayObjectId integer
-GameObject = {}
+---@alias InlayEntityId integer
+Entity = {}
 
----Create a registered mesh, a simulated body, or both. Body transform fields take precedence.
----@param kind? "cube"|"prism"|"triangle"|"rectangle"|"mesh"
+---Create an entity with a transform and optional components. Body pose fields take precedence.
+---@param kind? "cube"|"prism"|"triangle"|"rectangle"|"mesh"|"model"
 ---@param mesh? InlayMeshOptions
 ---@param body? InlayBody
----@return InlayObjectId
-function GameObject.create(kind, mesh, body) end
+---@return InlayEntityId
+function Entity.create(kind, mesh, body) end
 
 ---Unregister and release both components. Returns false for a stale ID.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@return boolean
-function GameObject.destroy(id) end
+function Entity.destroy(id) end
 
----Borrow the mesh ID for Renderer calls until the object is destroyed.
----@param id InlayObjectId
+---Test whether this ID still belongs to a live entity.
+---@param id InlayEntityId
+---@return boolean
+function Entity.alive(id) end
+
+---Snapshot entities with every requested component in creation order.
+---@param ... "transform"|"mesh"|"rigidBody"
+---@return InlayEntityId[]
+function Entity.query(...) end
+
+---Attach or replace a visible mesh at the current entity pose.
+---@param id InlayEntityId
+---@param kind "cube"|"prism"|"triangle"|"rectangle"|"mesh"|"model"
+---@param options? InlayMeshOptions
+function Entity.setMesh(id, kind, options) end
+
+---Release the mesh and keep the transform and optional body.
+---@param id InlayEntityId
+---@return boolean removed
+function Entity.removeMesh(id) end
+
+---Borrow the attached mesh for Renderer calls. Returns nil if absent.
+---@param id InlayEntityId
 ---@return InlayMeshId?
-function GameObject.renderable(id) end
+function Entity.mesh(id) end
 
 ---Borrow the live simulation ID for Physics calls until removal.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@return InlayBodyId?
-function GameObject.bodyId(id) end
+function Entity.bodyId(id) end
 
 ---Show or hide the mesh while simulation continues.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param visible boolean
-function GameObject.setVisible(id, visible) end
+function Entity.setVisible(id, visible) end
 
 ---Read a snapshot with position, quaternion and scale.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@return InlayTransform
-function GameObject.getTransform(id) end
+function Entity.getTransform(id) end
 
 ---Change selected transform fields on both components.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param changes InlayTransform
-function GameObject.setTransform(id, changes) end
+function Entity.setTransform(id, changes) end
 
----Attach or replace physics at the current pose. Pass nil to detach.
----@param id InlayObjectId
----@param body InlayBody?
-function GameObject.setPhysicsObject(id, body) end
+---Attach or replace a rigid body at the current entity pose.
+---@param id InlayEntityId
+---@param body InlayBody
+---@return InlayBodyId
+function Entity.setBody(id, body) end
+
+---Detach the body and preserve the last transform.
+---@param id InlayEntityId
+---@return boolean removed
+function Entity.removeBody(id) end
 
 ---Change the mesh tint.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param color InlayVector3
-function GameObject.setColor(id, color) end
+function Entity.setColor(id, color) end
 
 ---Patch selected surface properties.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param changes InlayMaterial
-function GameObject.updateMaterial(id, changes) end
+function Entity.updateMaterial(id, changes) end
 
 ---Read a snapshot of the body's current motion.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@return InlayVector3 position
 ---@return InlayVector3 velocity
 ---@return InlayQuaternion quaternion
 ---@return InlayVector3 angularVelocity
-function GameObject.bodyMotion(id) end
+function Entity.bodyMotion(id) end
 
 ---Set linear velocity in scene units per second.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param velocity InlayVector3
-function GameObject.setVelocity(id, velocity) end
+function Entity.setVelocity(id, velocity) end
 
 ---Set world spin in radians per second.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param spin InlayVector3
-function GameObject.setAngularVelocity(id, spin) end
+function Entity.setAngularVelocity(id, spin) end
 
 ---Change contact friction.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param friction number
-function GameObject.setFriction(id, friction) end
+function Entity.setFriction(id, friction) end
 
 ---Teleport, restore initial orientation and clear spin.
----@param id InlayObjectId
+---@param id InlayEntityId
 ---@param position InlayVector3
 ---@param velocity? InlayVector3
-function GameObject.resetBody(id, position, velocity) end
+function Entity.resetBody(id, position, velocity) end
 
----Check solver contact between two GameObjects during the last substep.
----@param first InlayObjectId
----@param second InlayObjectId
+---Check solver contact between two entities during the last substep.
+---@param first InlayEntityId
+---@param second InlayEntityId
 ---@return boolean
-function GameObject.hadContact(first, second) end
+function Entity.hadContact(first, second) end
 
 Physics = {}
 
----Replace a simulated body with a full description, preserving its ID and any GameObject link.
+---Replace a simulated body with a full description, preserving its ID and any entity link.
 ---@param id InlayBodyId
 ---@param body InlayBody
 function Physics.replaceBody(id, body) end
 
----Remove every body from this scene and detach GameObjects at their last poses.
+---Remove every body from this scene and detach entities at their last poses.
 function Physics.clear() end
 
 ---Copy a positive-volume body into the scene world.

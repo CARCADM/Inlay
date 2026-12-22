@@ -6,12 +6,10 @@
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 
 namespace PhysicsBackend {
-void initialize();
-
-/** @brief A centered collision shape with its world pose, shared by queries and body creation. */
+/** @brief A simulated shape with its world rotation and center offset from the object origin. */
 struct ShapePose {
     JPH::ShapeRefC shape;
-    JPH::Vec3 center;
+    JPH::Vec3 centerOffset;
     JPH::Quat rotation;
 };
 

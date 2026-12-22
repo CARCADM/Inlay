@@ -40,6 +40,20 @@ set(ENGINE_SISL_COMPILER_DIR "${ENGINE_DEPENDENCIES_DIR}/SiSL"
     CACHE PATH "SiSL Compiler module, optionally pointing at the standalone checkout")
 add_subdirectory("${ENGINE_SISL_COMPILER_DIR}" sisl EXCLUDE_FROM_ALL)
 
+# Assimp 5.4.3 is private to the renderer. Build only the OBJ importer.
+function(addEngineAssimp)
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    foreach(option IN ITEMS BUILD_SHARED_LIBS ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT
+            ASSIMP_BUILD_TESTS ASSIMP_BUILD_ASSIMP_TOOLS ASSIMP_INSTALL ASSIMP_WARNINGS_AS_ERRORS)
+        set(${option} OFF)
+    endforeach()
+    set(ASSIMP_NO_EXPORT ON)
+    set(ASSIMP_BUILD_OBJ_IMPORTER ON)
+    set(ASSIMP_BUILD_ZLIB ON)
+    add_subdirectory(_dependencies/assimp EXCLUDE_FROM_ALL)
+endfunction()
+addEngineAssimp()
+
 add_subdirectory(Engine)
 add_subdirectory(Renderer)
 add_subdirectory(Physics)

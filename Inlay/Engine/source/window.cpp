@@ -124,9 +124,12 @@ Window::Window(const char* title, int width, int height, WindowFlags flags)
         }
         // Unsupported vsync is harmless; retain the driver's available mode.
         SDL_GL_SetSwapInterval(1);
-        select();
+        // Register before exposing the new background pointer. If allocation
+        // fails, the previous window still owns the selected frame.
         state.windows.push_back(this);
+        select();
     } catch (...) {
+        if (!state.windows.empty() && state.windows.back() == this) state.windows.pop_back();
         if (first && state.context) {
             SDL_GL_DestroyContext(state.context);
             state.context = nullptr;
@@ -147,6 +150,7 @@ Window::~Window()
     state.windows.erase(std::remove(state.windows.begin(), state.windows.end(), this), state.windows.end());
     if (state.selectedBackground == &state_->backgroundPending) state.selectedBackground = nullptr;
     if (state.windows.empty()) {
+        linearOutput = false;
         if (state.resetPipeline) state.resetPipeline();
         if (state.releaseBackground) state.releaseBackground();
         if (state.releaseTextures) state.releaseTextures();
@@ -158,7 +162,9 @@ Window::~Window()
     } else if (SDL_GL_GetCurrentWindow() == state_->handle) {
         // Keep the common context current for remaining meshes and windows,
         // even if the remaining window has been logically closed/hidden.
-        auto& remaining = *state.windows.front()->state_;
+        const auto open = std::find_if(state.windows.begin(), state.windows.end(),
+                                      [](const Window* window) { return window->isOpen(); });
+        auto& remaining = *(open == state.windows.end() ? state.windows.front() : *open)->state_;
         if (SDL_GL_MakeCurrent(remaining.handle, state.context)) {
             state.selectedBackground = &remaining.backgroundPending;
             remaining.bindFrame();
@@ -251,7 +257,8 @@ bool Window::beginFrame(const glm::vec4& clearColor)
 void Window::present()
 {
     select();
-    if (canDraw()) {
+    const bool drawable = canDraw();
+    if (drawable) {
         windowPresentation::drawBackgroundIfPending();
         if (auto draw = runtime().beforeSwap) draw();
         if (state_->frameOpen && state_->target) {
@@ -261,9 +268,10 @@ void Window::present()
         }
     }
     state_->frameOpen = false;
+    state_->backgroundPending = false;
     linearOutput = false;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    require(SDL_GL_SwapWindow(state_->handle), "Presenting window");
+    if (drawable) require(SDL_GL_SwapWindow(state_->handle), "Presenting window");
 }
 
 void windowPresentation::setGeometryCleanup(void (*release)()) noexcept
@@ -330,6 +338,14 @@ bool Window::setVSync(bool enabled)
 }
 
 bool Window::pollEvents() { return EventBus::PollEvents(); }
+
+bool Window::acceptsInput(std::uint32_t id)
+{
+    const auto& windows = runtime().windows;
+    return std::any_of(windows.begin(), windows.end(), [id](const Window* window) {
+        return window->isOpen() && window->id() == id;
+    });
+}
 
 bool Window::processEvents()
 {

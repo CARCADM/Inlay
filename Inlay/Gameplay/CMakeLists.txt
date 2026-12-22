@@ -1,4 +1,4 @@
-add_library(EngineGameplay OBJECT source/GameObject.cpp)
+add_library(EngineGameplay OBJECT source/Scene.cpp)
 add_library(Engine::Gameplay ALIAS EngineGameplay)
 target_compile_definitions(EngineGameplay PRIVATE ENGINE_BUILD)
 set_target_properties(EngineGameplay PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

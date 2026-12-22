@@ -49,6 +49,15 @@ foreach(dll msvcp140.dll msvcp140_2.dll vcruntime140.dll vcruntime140_1.dll)
     install(FILES "${crt}/${dll}" DESTINATION .)
 endforeach()
 
+# Bundle the importer and supporting library notices as one manifest entry.
+set(assimpNotices "")
+foreach(notice IN ITEMS LICENSE contrib/zlib/LICENSE contrib/openddlparser/LICENSE
+                        contrib/utf8cpp/doc/LICENSE contrib/clipper/License.txt)
+    file(READ "${dependencies}/assimp/${notice}" contents)
+    string(APPEND assimpNotices "${notice}\n\n${contents}\n\n")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Assimp.txt" "${assimpNotices}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/Assimp.txt" DESTINATION Licenses)
 install(FILES "${dependencies}/JoltPhysics/LICENSE" DESTINATION Licenses RENAME Jolt.txt)
 install(FILES "${lua}/LICENSE.txt" DESTINATION Licenses RENAME Lua.txt)
 install(FILES "${dependencies}/SDL/LICENSE.txt" DESTINATION Licenses RENAME SDL.txt)

@@ -80,28 +80,33 @@ void runScene()
 
     const auto floor = staticBox({0.0f, -0.15f, 0.0f}, {14.0f, 0.3f, 16.0f}, 0.65f);
     const auto wall = staticBox({0.0f, 0.85f, -0.65f}, {1.1f, 1.7f, 0.6f});
-    PhysicsWorld world;
-    GameObject controller(world, player, 0.0f);
+    Scene scene;
+    auto& world = scene.physics();
+    const Entity controller = scene.create(player.transform);
+    const auto playerBody = scene.setBody(controller, player, 0.0f);
 
     ShaderCompiler shaders;
     Material custom;
     custom.shader = shaders.registerShader("shaders/example.inlay");
     custom.baseColor = {0.9f, 0.12f, 0.16f};
-    GameObject triangleObject(Renderer::triangle());
-    auto& triangle = triangleObject.renderable();
+    const Entity triangleObject = scene.create(Renderer::triangle());
+    auto& triangle = scene.mesh(triangleObject);
+    Transform trianglePose;
     triangle.material = custom;
-    triangle.transform.position = {-3.35f, 2.18f, -1.4f};
+    trianglePose.position = {-3.35f, 2.18f, -1.4f};
     const auto triangleTilt = Math::fromEulerDegrees({0.0f, 0.0f, 15.0f});
-    triangle.transform.rotation = triangleTilt;
+    trianglePose.rotation = triangleTilt;
 
     // One image demonstrates repeat sampling, textured lighting, and an unlit panel.
     const auto textTexture = Texture::load2D("TextTexture.jpg");
     const float textureAspect = static_cast<float>(textTexture.width()) / textTexture.height();
     const float textWidth = std::min(1.55f, 1.2f * textureAspect);
-    GameObject panel(Renderer::rectangle(textWidth, textWidth / textureAspect));
-    auto& rectangle = panel.renderable();
-    rectangle.transform.position = {3.15f, 2.18f, -1.4f};
+    const Entity panel = scene.create(Renderer::rectangle(textWidth, textWidth / textureAspect));
+    auto& rectangle = scene.mesh(panel);
+    Transform rectanglePose;
+    rectanglePose.position = {3.15f, 2.18f, -1.4f};
     rectangle.material.texture2D.image = textTexture;
+    scene.setTransform(panel, rectanglePose);
 
     constexpr float cubeSize = 0.85f;
     const Vector dropPosition{-1.85f, 2.4f, 0.3f};
@@ -111,15 +116,19 @@ void runScene()
     fallingCube.angularVelocity = {3, 2, 4};
     fallingCube.friction = 0.8f;
 
-    GameObject ground(world, Renderer::cube(), floor);
-    ground.material().baseColor = {0.42f, 0.49f, 0.54f};
-    ground.material().texture2D.image = textTexture;
-    ground.material().texture2D.sampling.wrapU = TextureWrap::Repeat;
-    ground.material().texture2D.sampling.wrapV = TextureWrap::Repeat;
-    ground.renderable().uvRegion.scale = {7.0f, 8.0f};
-    ground.material().castShadows = false;
-    GameObject cube(world, Renderer::cube(cubeSize), fallingCube);
-    cube.material().texture2D.image = textTexture;
+    const Entity ground = scene.create(floor.transform);
+    scene.setBody(ground, floor);
+    auto& groundMesh = scene.setMesh(ground, Renderer::cube());
+    groundMesh.material.baseColor = {0.42f, 0.49f, 0.54f};
+    groundMesh.material.texture2D.image = textTexture;
+    groundMesh.material.texture2D.sampling.wrapU = TextureWrap::Repeat;
+    groundMesh.material.texture2D.sampling.wrapV = TextureWrap::Repeat;
+    groundMesh.uvRegion.scale = {7.0f, 8.0f};
+    groundMesh.material.castShadows = false;
+    const Entity cube = scene.create(fallingCube.transform);
+    const auto cubeBody = scene.setBody(cube, fallingCube);
+    scene.setMesh(cube, Renderer::cube(cubeSize));
+    scene.mesh(cube).material.texture2D.image = textTexture;
 
     // The sliding crate can spin around Y while remaining upright.
     const Vector cratePosition{-3.4f, 0.45f, -1.5f};
@@ -130,14 +139,19 @@ void runScene()
     crate.angularVelocity = {0, 5, 0};
     crate.velocity = {0, 0, 3};
     bool grip = true;
-    GameObject slider(world, Renderer::cube(cubeSize), crate);
-    slider.material().baseColor = {0.9f, 0.42f, 0.12f};
-    GameObject barrier(world, Renderer::cube(), wall);
+    const Entity slider = scene.create(crate.transform);
+    const auto sliderBody = scene.setBody(slider, crate);
+    scene.setMesh(slider, Renderer::cube(cubeSize));
+    scene.mesh(slider).material.baseColor = {0.9f, 0.42f, 0.12f};
+    const Entity barrier = scene.create(wall.transform);
+    const auto barrierBody = scene.setBody(barrier, wall);
+    scene.setMesh(barrier, Renderer::cube());
 
-    GameObject decoration(Renderer::prism(0.63f, 0.8f, 5));
-    auto& prism = decoration.renderable();
-    prism.transform.position = {1.9f, 0.84f, 0.0f};
-    prism.transform.rotation = Math::fromEulerDegrees({12.0f, -30.0f, 0.0f});
+    const Entity decoration = scene.create(Renderer::prism(0.63f, 0.8f, 5));
+    auto& prism = scene.mesh(decoration);
+    Transform prismPose;
+    prismPose.position = {1.9f, 0.84f, 0.0f};
+    prismPose.rotation = Math::fromEulerDegrees({12.0f, -30.0f, 0.0f});
     prism.material.baseColor = {0.32f, 0.29f, 0.85f};
     prism.material.shininess = 20.0f;
 
@@ -185,20 +199,20 @@ void runScene()
         const bool toggleGrip = Input::GetDown(KeyCode::G);
         if (toggleGrip) {
             grip = !grip;
-            slider.setFriction(grip ? crate.friction : 0.0f);
+            world.setFriction(sliderBody, grip ? crate.friction : 0.0f);
         }
         if (toggleGrip || Input::GetDown(KeyCode::Space)) {
-            cube.resetBody(dropPosition);
-            cube.setAngularVelocity(fallingCube.angularVelocity);
-            slider.resetBody(cratePosition, crate.velocity);
-            slider.setAngularVelocity(crate.angularVelocity);
+            world.resetBody(cubeBody, dropPosition);
+            world.setAngularVelocity(cubeBody, fallingCube.angularVelocity);
+            world.resetBody(sliderBody, cratePosition, crate.velocity);
+            world.setAngularVelocity(sliderBody, crate.angularVelocity);
         }
-        controller.setVelocity(camera.update(mainWindow));
-        world.step(std::min(deltaSeconds, 0.1f));
+        world.setVelocity(playerBody, camera.update(mainWindow));
+        scene.step(std::min(deltaSeconds, 0.1f));
 
-        camera.viewer.transform.position = Math::add(controller.transform().position, eyeOffset);
-        const bool touchedWall = controller.hadContact(barrier);
-        barrier.material().baseColor = touchedWall ? glm::vec3(1.0f, 0.53f, 0.13f) :
+        camera.viewer.transform.position = Math::add(scene.transform(controller).position, eyeOffset);
+        const bool touchedWall = world.hadContact(playerBody, barrierBody);
+        scene.mesh(barrier).material.baseColor = touchedWall ? glm::vec3(1.0f, 0.53f, 0.13f) :
                                                    glm::vec3(0.13f, 0.50f, 0.43f);
 
         for (std::size_t i = 0; i < lightKeys.size(); ++i) {
@@ -220,14 +234,17 @@ void runScene()
             // Turn both meshes around without changing their positions or UVs.
             flipped = !flipped;
             const auto flip = Math::fromEulerDegrees({0.0f, flipped ? 180.0f : 0.0f, 0.0f});
-            rectangle.transform.rotation = flip;
-            triangle.transform.rotation = Math::compose(triangleTilt, flip);
+            rectanglePose.rotation = flip;
+            scene.setTransform(panel, rectanglePose);
+            trianglePose.rotation = Math::compose(triangleTilt, flip);
         }
 
         const auto turn = Math::fromEulerDegrees({0.0f, 25.0f * deltaSeconds, 0.0f});
-        prism.transform.rotation = Math::compose(turn, prism.transform.rotation);
-        if (Input::GetPressed(KeyCode::Left)) triangle.transform.position.x -= deltaSeconds;
-        if (Input::GetPressed(KeyCode::Right)) triangle.transform.position.x += deltaSeconds;
+        prismPose.rotation = Math::compose(turn, prismPose.rotation);
+        if (Input::GetPressed(KeyCode::Left)) trianglePose.position.x -= deltaSeconds;
+        if (Input::GetPressed(KeyCode::Right)) trianglePose.position.x += deltaSeconds;
+        scene.setTransform(decoration, prismPose);
+        scene.setTransform(triangleObject, trianglePose);
         if (Input::GetDown(KeyCode::M)) {
             useCustomMaterial = !useCustomMaterial;
             if (useCustomMaterial) triangle.material = custom;

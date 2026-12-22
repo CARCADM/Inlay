@@ -2,6 +2,7 @@
 
 #include "parser.hpp"
 #include "semantic.hpp"
+#include "private/checkedStage.hpp"
 
 #include <fstream>
 #include <limits>
@@ -26,12 +27,10 @@ std::string readSource(const std::filesystem::path& path)
     return contents.str();
 }
 
-Shader parseStage(std::string_view source, const std::string& label)
+detail::CheckedStage parseStage(std::string_view source, const std::string& label)
 {
     try {
-        auto shader = parse(source);
-        validate(shader);
-        return shader;
+        return detail::CheckedStage(parse(source));
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(label + ":" + error.what());
     }
@@ -42,16 +41,16 @@ Program compilePair(std::string_view first, std::string_view second, Target targ
 {
     auto vertex = parseStage(first, firstName);
     auto fragment = parseStage(second, secondName);
-    validateInterfaces(vertex, firstName, fragment, secondName);
-    if (vertex.stage == Stage::Fragment) {
+    validateInterfaces(vertex.shader, firstName, fragment.shader, secondName);
+    if (vertex.shader.stage == Stage::Fragment) {
         std::swap(vertex, fragment);
         std::swap(firstName, secondName);
     }
     const std::string* current = &firstName;
     try {
-        auto vs = generateStage(vertex, target);
+        auto vs = detail::emitStage(vertex, target);
         current = &secondName;
-        return {target, std::move(vs), generateStage(fragment, target, &vertex)};
+        return {target, std::move(vs), detail::emitStage(fragment, target, &vertex.shader)};
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(*current + ":" + error.what());
     }

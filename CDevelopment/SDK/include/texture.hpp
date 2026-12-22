@@ -43,6 +43,7 @@ public:
 private:
     friend class GPUResourceManager;
     friend class Renderer;
+    friend class SpriteSheet;
     friend class ScopedTextureBindings;
     friend class DirectionalShadowMap;
     struct State;

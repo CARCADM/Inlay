@@ -6,17 +6,30 @@ This is the user-controlled architectural contract for Inlay. Read the current f
 
 | Directory | Responsibilities |
 | --- | --- |
-| `Engine/` | Window and application lifecycle, input and events, time, shared vectors, transforms and math |
-| `Renderer/` | Renderers and viewers, GPU resources, shaders, textures, material properties and graphics state |
-| `Physics/` | Physics and collision detection. The current collision files are placeholders. |
-| `project/` | Playground, scene code, assets and the public API guide |
-| `_dependencies/` | Vendored third-party code |
-| `build/` | Generated files |
+| `Inlay/Engine/` | Windows and OpenGL context lifecycle, input and events, time, and shared math types |
+| `Inlay/Renderer/` | Draw submission, cameras, GPU resources, shaders, materials, lighting, shadows and frame effects |
+| `Inlay/Physics/` | Standalone collision queries and Jolt-backed rigid-body simulation |
+| `Inlay/Gameplay/` | Scene registry, entity IDs, component queries and synchronization of transforms, meshes and rigid bodies |
+| `Inlay/Launcher/` | Lua host, engine bindings and runtime packaging inputs |
+| `Inlay/include/` | Public SDK entry header and export declarations |
+| `Inlay/_dependencies/` | Bundled dependencies, including the SiSL compiler snapshot |
+| `Inlay/build/` | Generated engine and launcher builds and staging directories |
+| `CDevelopment/` | Native SDK, C++ playground in `project/`, release starter in `starter/` and C++ API guide |
+| `LuaDevelopment/` | Lua runtime, packager, editor definitions, Lua playground in `project/`, release starter in `starter/` and Lua API guide |
+| `Documentation/` | Static documentation site generated from the kit API guides |
 
 - Keep module headers in `<Module>/header/` and implementations in `<Module>/source/`. Every module owns its `CMakeLists.txt`.
-- The playground links Engine, Renderer and Physics. Renderer depends on Engine for shared types and math. Engine has no dependency on Renderer or Physics. Physics currently has no module dependencies. Keep the graph acyclic. Where a new dependency crosses a boundary, put shared code in the module that owns its purpose and declare the dependency explicitly in CMake.
-- Engine's window implementation owns the platform window, context creation and selection, framebuffer viewport and clears, and buffer swaps. Keep this platform integration private. Renderer owns draw policy and graphics state exposed through `Core`, along with GPU resources and drawing operations.
-- Keep scene decisions such as input bindings, camera controls and draw order in `project/`. Avoid exposing SDL and OpenGL handles in public headers. Public math types may use GLM where the current API already does.
+- `Engine::Core` exposes `Engine::MathTypes` and uses SDL and GLAD privately. `Engine::MathTypes` provides the shared math headers and GLM dependency.
+- Renderer depends on `Engine::Core` and uses the SiSL compiler privately. Physics depends on `Engine::MathTypes` and uses Jolt privately. Gameplay depends on Renderer and Physics. Keep the graph acyclic. Where a new dependency crosses a boundary, put shared code in the module that owns its purpose and declare the dependency explicitly in CMake.
+- Engine owns platform window and context creation, selection and buffer swaps. Renderer owns draw policy, graphics state exposed through `Core`, GPU resources and rendering into framebuffer targets.
+- Keep scene decisions such as input bindings, camera controls and draw order in the corresponding kit's `project/`. Avoid exposing SDL and OpenGL handles in public headers. Public math types may use GLM where the current API already does.
+
+## Build structure
+
+- `Inlay/CMakeLists.txt` configures the bundled dependencies, combines Engine, Renderer, Physics and Gameplay into the `Inlay` shared library, and installs the native SDK with the `Inlay::Inlay` CMake target. Build it with `Inlay/buildInlay.bat`.
+- `Inlay/Launcher/CMakeLists.txt` is a separate project that consumes the installed SDK. It builds the Lua launcher and bytecode compiler. `Inlay/buildRuntime.bat` builds and stages both the SDK and the Lua runtime.
+- The C++ playground and C++ release starter each have their own CMake project and consume `Inlay::Inlay` from the kit SDK. Build the repository playground with `CDevelopment/buildPlayground.bat`. The Lua playground runs through the launcher, and the Lua packager prepares standalone game distributions.
+- `Inlay/packageDevelopment.py` assembles the separate C++ and Lua development ZIPs from their kits and release starters.
 
 ## Names and formatting
 
@@ -42,7 +55,7 @@ This is the user-controlled architectural contract for Inlay. Read the current f
 ## Performance and dependencies
 
 - Start with readable data structures and algorithms. Measure representative workloads before optimizing. Prefer reducing avoidable work, copies and allocations in proven hot paths. Preserve error handling and resource cleanup when optimizing.
-- Add sources to their owning CMake target. The root sets the language standard, provides third-party targets and links the executable. Use target-scoped settings. Use `PUBLIC` for requirements needed by consumers of public headers and `PRIVATE` for implementation details. Keep project dependencies explicit and avoid global include directories or compiler flags.
+- Add sources to their owning CMake target. The engine CMake project provides the bundled dependency targets and builds the shared library. Separate consumer projects link their executable targets. Use target-scoped settings. Use `PUBLIC` for requirements needed by consumers of public headers and `PRIVATE` for implementation details. Keep project dependencies explicit and avoid global include directories or compiler flags.
 - Reuse existing code and dependencies where practical. Introduce a dependency only for a concrete requirement and document why it belongs in the owning module. Avoid general-purpose frameworks, extension points and speculative interfaces without a current use.
 
 ## Documentation and verification

@@ -1,5 +1,5 @@
-#include "util.hpp"
 #include "event.hpp"
+#include "util.hpp"
 #include "window.hpp"
 #include <SDL3/SDL.h>
 #include <array>
@@ -37,19 +37,21 @@ void aggregateInputs()
         state.aggregate.verticalScroll += pair.second.verticalScroll;
     }
 }
-void release(std::uint32_t id, bool retire = false)
+bool release(std::uint32_t id, bool retire = false)
 {
     auto it = bus().inputs.find(id);
-    if (it == bus().inputs.end()) return;
-    it->second.up |= it->second.held;
-    it->second.held.reset();
-    it->second.retired = it->second.retired || retire;
+    if (it == bus().inputs.end()) return false;
+    auto& input = it->second;
+    input.retired = input.retired || retire;
+    if (input.held.none()) return false;
+    input.up |= input.held;
+    input.held.reset();
+    return true;
 }
-void updateKey(const Event& event, bool down)
+void updateKey(InputState& input, const Event& event, bool down)
 {
     const auto key = static_cast<std::size_t>(event.key);
     if (key == 0 || key >= keyCount) return;
-    auto& input = bus().inputs[event.windowId];
     if (down) {
         if (!input.held[key] && !event.repeat) input.down.set(key);
         input.held.set(key);
@@ -245,6 +247,14 @@ bool EventBus::PollEvents()
             ++it;
         }
     }
+    // SDL can still deliver queued input after close(). Keep the event history
+    // without resurrecting held keys or mouse deltas for a retired window.
+    const auto inputForEvent = [&](std::uint32_t id) -> InputState* {
+        auto it = state.inputs.find(id);
+        if (it != state.inputs.end()) return it->second.retired ? nullptr : &it->second;
+        if (id && !Window::acceptsInput(id)) return nullptr;
+        return &state.inputs[id];
+    };
     SDL_Event raw;
     while (SDL_PollEvent(&raw)) {
         Event event;
@@ -262,7 +272,8 @@ bool EventBus::PollEvents()
             event.windowId = raw.key.windowID;
             event.key = translateKey(raw.key.scancode);
             event.repeat = raw.key.repeat;
-            updateKey(event, event.type == EventType::KeyDown);
+            if (auto* input = inputForEvent(event.windowId))
+                updateKey(*input, event, event.type == EventType::KeyDown);
             break;
         case EventType::MouseDown:
         case EventType::MouseUp:
@@ -270,22 +281,21 @@ bool EventBus::PollEvents()
             event.key = translateButton(raw.button.button);
             event.x = raw.button.x; event.y = raw.button.y;
             event.data1 = raw.button.clicks;
-            updateKey(event, event.type == EventType::MouseDown);
+            if (auto* input = inputForEvent(event.windowId))
+                updateKey(*input, event, event.type == EventType::MouseDown);
             break;
         case EventType::MouseMoved:
             event.windowId = raw.motion.windowID;
             event.x = raw.motion.x; event.y = raw.motion.y;
             event.deltaX = raw.motion.xrel; event.deltaY = raw.motion.yrel;
-            {
-                auto& delta = state.inputs[event.windowId].mouseDelta;
-                delta = Math::add(delta, {event.deltaX, event.deltaY});
-            }
+            if (auto* input = inputForEvent(event.windowId))
+                input->mouseDelta = Math::add(input->mouseDelta, {event.deltaX, event.deltaY});
             break;
         case EventType::MouseWheel: {
             event.windowId = raw.wheel.windowID;
             const float direction = raw.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
             event.x = direction * raw.wheel.x; event.y = direction * raw.wheel.y;
-            state.inputs[event.windowId].verticalScroll += event.y;
+            if (auto* input = inputForEvent(event.windowId)) input->verticalScroll += event.y;
             break;
         }
         case EventType::TextInput:
@@ -338,7 +348,10 @@ bool EventBus::HasEvents(EventType type)
     const auto index = static_cast<std::size_t>(type);
     return index < typeCount && bus().present[index];
 }
-void EventBus::ReleaseWindow(std::uint32_t id) { release(id, true); aggregateInputs(); }
+void EventBus::ReleaseWindow(std::uint32_t id)
+{
+    if (release(id, true)) aggregateInputs();
+}
 void EventBus::Reset()
 {
     auto& state = bus();

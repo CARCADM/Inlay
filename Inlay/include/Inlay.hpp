@@ -2,7 +2,7 @@
 
 // Public C++ entry point for consumers of the engine shared library.
 #include "Collisions.hpp"
-#include "GameObject.hpp"
+#include "Scene.hpp"
 #include "PhysicsObject.hpp"
 #include "PhysicsWorld.hpp"
 #include "assets.hpp"

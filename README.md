@@ -20,11 +20,11 @@ Inlay was develop with significant AI assistiance. Much of the code review, mana
 | --- | --- |
 | [Engine/](Inlay/Engine/) | Platform windows, OpenGL context lifetime, input and frame time, transforms and shared math |
 | [Renderer/](Inlay/Renderer/) | Meshes, cameras, shaders, materials, lighting, textures and draw state |
-| [Gameplay/](Inlay/Gameplay/) | GameObject ownership, component registration and access |
+| [Gameplay/](Inlay/Gameplay/) | Scene registry, entity queries, transform, mesh and rigid-body components |
 | [Physics/](Inlay/Physics/) | Jolt simulation, primitive intersections and pairwise collision responses |
 | [include/](Inlay/include/) | Public umbrella header and DLL export declarations |
 | [Launcher/](Inlay/Launcher/) | Lua VM host, script bindings and runtime installation |
-| [_dependencies/](Inlay/_dependencies/) | Vendored SDL, GLAD, GLM, stb_image, Lua, Jolt and SiSL |
+| [_dependencies/](Inlay/_dependencies/) | Vendored SDL, GLAD, GLM, stb_image, Lua, Jolt, Assimp and SiSL |
 | [CMakeLists.txt](Inlay/CMakeLists.txt) | Composes the modules into the DLL and installs the native SDK |
 
 Each module owns its source and headers. Renderer uses Engine for shared functionality and types. Physics uses the shared math types and is independent of rendering. SDL and OpenGL stay behind the library interfaces. The launcher links the installed SDK and builds Lua and luac from the same vendored Lua sources. Renderer behavior and scene assets are exercised by the two playgrounds in the development workspace.
@@ -65,13 +65,13 @@ The launcher owns the primary window and a list of secondary windows. It polls o
 
 The host chooses `Main.luac` for a release or `Main.lua` for a source project. The entry chunk returns a configuration table containing window options and an ordered list of scripts. The launcher creates the window, invokes each `Start` once, then polls events and calls each `Update(dt)` in order. Resource creation belongs in those callbacks because the entry chunk runs before the window exists. Lua's module search checks the asset directory first and then the project root. Binding calls use the same native renderer and physics interfaces as C++ and translate C++ exceptions to Lua errors with tracebacks at the host boundary. The physics world advances when a script calls `Physics.step`. [Launcher implementation](Inlay/Launcher/source/main.cpp) · [Binding implementation](Inlay/Launcher/source/bindings.cpp)
 
-## GameObject lifecycle
+## Entities and components
 
-Gameplay links Renderer and Physics at the application layer. Engine owns the shared transform type. Physics receives only an output transform and a detachable link. Renderer draws registered meshes through the window presentation hook. The public entry point is [GameObject.hpp](Inlay/Gameplay/header/GameObject.hpp), included by Inlay.hpp.
+A [Scene](Inlay/Gameplay/header/Scene.hpp) owns entity lifetimes, three component stores and a physics world. Every live ID has a world transform. Meshes and rigid bodies attach independently. A query snapshots IDs with the requested components in creation order. Removing a component preserves the entity and its other data. Destroying the entity releases both registrations and retires the ID.
 
-A GameObject owns an optional mesh and the registration of an optional body. The renderer borrows a stable mesh address. Each PhysicsWorld owns its own body buffer and writes linked poses after a step or reset. A body replacement validates and creates a new solver body in a reserved slot before retiring the old one. The public body ID and output link survive replacement. Either the object or the world may be destroyed first. Removing a body clears its link and leaves the mesh at its last pose.
+The renderer borrows a stable address from each registered mesh. The simulation publishes poses to the transform store and mirrors them to attached meshes after stepping, replacing or resetting a body. Detaching a mesh clears its pose link before releasing its GPU resources. Each scene has its own solver. Visible meshes from live scenes share the renderer's draw buffer.
 
-Lua keeps GameObjects in the scene until explicit destruction or scene teardown. Object meshes share Renderer methods via borrowed IDs. Standalone mesh and physics APIs remain available for direct access. See the [Lua examples](LuaDevelopment/api.md#gameobjects) and [C++ examples](CDevelopment/api.md#gameobjects).
+During an update, apply gameplay commands, step physics once and then present. Lua scripts share one scene through the `Entity` table. C++ callers keep a `Scene` alive across frames and destroy it before the last window. For migration from `GameObject`, see the [Lua guide](LuaDevelopment/api.md#entities-and-components) and [C++ guide](CDevelopment/api.md#entities-and-components).
 
 ## Physics
 
@@ -85,7 +85,7 @@ Sphere tests compare squared distances. AABB pairs compare interval overlap, and
 
 The engine vendors the library sources, build script and MIT license from Jolt Physics 5.3.0 in `_dependencies/JoltPhysics/`. CMake compiles Jolt statically as a private dependency of EnginePhysics with the shared MSVC runtime. The SDK exposes Inlay value types and world-local IDs. The DLL initializes Jolt's allocator and type registry once. Each `PhysicsWorld` owns its own solver, collision layers, scratch allocator and single-threaded job system. Lua creates one world per scene.
 
-`Collisions.cpp` transforms Inlay primitives into centered boxes, spheres and capsules. A capsule rotates from the local Y axis onto the line between its cap centers. The world stores the center offset so snapshots and resets use the original Inlay transform origin. Jolt dispatches pair contacts. The analytical routines support inclusive touching, degenerate shapes and the ten standalone primitive checks. `PhysicsObject::testCollision` preserves the explicit two-body response for code that applies its own corrections.
+`Collisions.cpp` transforms Inlay primitives into centered boxes, spheres and capsules. A capsule rotates from the local Y axis onto the line between its cap centers. The world stores the center offset so snapshots and resets use the original Inlay transform origin. Jolt handles simulation contacts. Pair queries and the ten standalone checks use analytical primitive tests. Pair queries work relative to one origin so a large common translation does not swallow small collider offsets. Touching and degenerate shapes are supported for queries. `PhysicsObject::testCollision` preserves the explicit two-body response for code that applies its own corrections.
 
 A mass of zero creates a static body. Dynamic bodies receive mass, restitution, friction, allowed motion axes, and initial linear and angular velocity. A world step requests one Jolt collision step per 1/120 second of elapsed time, rounded up, delegates integration and contact solving to Jolt, and then copies the latest poses into linked transforms. The contact query asks Jolt whether the two native bodies touched in the last simulation substep. [World implementation](Inlay/Physics/source/PhysicsWorld.cpp)
 
@@ -93,19 +93,21 @@ The physics playgrounds step a shared world once per update. Jolt handles angula
 
 ## Build the engine and runtime
 
-From the repository root, run the all-in-one build with the Visual Studio 18 Community x64 C++ toolchain and its bundled CMake (3.20 or newer) and Ninja.
+Install Visual Studio or Build Tools with the x64 C++ workload, CMake 3.20 or newer and Ninja. The scripts reuse an x64 developer prompt or locate the installed C++ tools with `vswhere`. Run the all-in-one build from the repository root.
 
 ~~~powershell
 .\Inlay\buildRuntime.bat
 ~~~
 
-The script runs [buildInlay.bat](Inlay/buildInlay.bat) to build `Inlay.dll` and install the native SDK in `Inlay/build/inlay-sdk/`. It then builds the launcher and Lua compiler and installs them in `Inlay/build/runtime/` with the DLLs, licenses and runtime checksum manifest. Run `buildInlay.bat` on its own when you only need the native SDK.
+The script runs [buildInlay.bat](Inlay/buildInlay.bat) with `--runtime` to build `Inlay.dll` and install the native SDK in `Inlay/build/inlay-sdk/`. It then builds the launcher and Lua compiler and installs them in `Inlay/build/runtime/` with the DLLs, licenses and runtime checksum manifest. Run `buildInlay.bat` on its own when you only need the native SDK.
 
 When upgrading a C++ project, include [Inlay.hpp](Inlay/include/Inlay.hpp), use `find_package(Inlay CONFIG REQUIRED)` and link `Inlay::Inlay`. Reconfigure in a fresh build directory and ship the matching `Inlay.dll` beside your executable. Lua projects can replace the runtime and editor definitions together without changing their script calls.
 
-Copy `Inlay/build/runtime/` to `LuaDevelopment/Runtime/`. Copy `Inlay/build/inlay-sdk/` to `CDevelopment/SDK/` and refresh the four Visual C++ runtime DLLs in `CDevelopment/Runtime/` from the same build. Include `Licenses/Jolt.txt` with both runtimes and redistributed games.
+Copy `Inlay/build/runtime/` to `LuaDevelopment/Runtime/`. Copy `Inlay/build/inlay-sdk/` to `CDevelopment/SDK/` and refresh the four Visual C++ runtime DLLs in `CDevelopment/Runtime/` from the same build. Include `Licenses/Jolt.txt` and `Licenses/Assimp.txt` with both runtimes and redistributed games.
 
 Run `python -B Inlay/packageDevelopment.py` from the repository root to rebuild both starter ZIPs. The script checks runtime hashes and matching engine DLLs. Each archive uses its kit’s `starter/project/` as the editable `project/` and includes its README, API guide, dependencies and licenses. The C++ archive includes a generic `build.bat`, CMake project, `src/` and `include/`. The Lua archive adds `assets/scripts/`, the launcher, packager, definitions and editor settings. Both include empty texture and shader folders. Example scenes, tests, build trees and caches stay in the repository. Test releases by extracting both into a fresh directory, renaming each workspace, then following the included API guide.
+
+To build the playground and run the C++ tests, use `.\CDevelopment\buildPlayground.bat project --check` from the repository root. The optional SDK checks exercise rotations, physics, draw registration and sprite pixels on a Windows desktop. They stay out of release kits.
 
 Run packaging and binding tests from the LuaDevelopment directory on a Windows desktop. The tests open temporary windows and compare the LuaLS declarations against the live runtime.
 
@@ -135,6 +137,16 @@ Both light shadow flags gate participation. Materials independently control cast
 
 Renderer owns a static draw buffer of borrowed meshes. A private Engine callback draws them at the end of a drawable window's frame, before the buffer swap. Both the native application and the Lua launcher use this same path through `Window::present()`.
 
+### Sprite sheets
+
+Materials store a grid and a playback position alongside the shared 2D image. The renderer derives the current frame from elapsed event time and composes its normalized rectangle with the mesh UV transform. This keeps animation independent of draw counts and GPU residency. The cutout shadow cache includes the resulting UV region, so a frame change updates the shadow mask. [Lua sprite sheets](LuaDevelopment/api.md#sprite-sheets) · [C++ sprite sheets](CDevelopment/api.md#sprite-sheets)
+
+### Static OBJ models
+
+The renderer privately links Assimp 5.4.3 from `Inlay/_dependencies/assimp/` with only the OBJ importer enabled. The vendored subset comes from the upstream `v5.4.3` source archive. [model.cpp](Inlay/Renderer/source/model.cpp) reads an asset into memory and exposes only that file to the importer. It traverses the imported node tree, composes parent and local transforms, transforms normals and adjusts winding for mirrored geometry. Each mesh occurrence contributes triangles to one indexed 3D renderer. The existing geometry manager retains the data for GPU reloads.
+
+Use `Renderer::loadModel("models/crate.obj")` in C++ or `Entity.create("model", {path="models/crate.obj"})` in Lua. Each instance has one material and transform. MTL sidecars, independently editable nodes, animation and automatic collider generation are outside the current importer.
+
 ### Geometry and visibility
 
 The renderer stores local bounds during mesh construction. It uses the rows of the combined projection, view and model matrix to test the box against the six clip planes before transparency sorting and GPU uploads. The test includes rotation and nonuniform or mirrored scale. Intersecting bounds stay in the draw list, including meshes partly behind the near plane.
@@ -161,7 +173,7 @@ The resource manager tracks resident mesh bytes separately from texture bytes. B
 
 The [built-in shader sources](Inlay/Renderer/shaders) are SiSL. The unlit vertex stage feeds both the [2D color pass](Inlay/Renderer/shaders/unlit.frag.sisl) and the [depth pass](Inlay/Renderer/shaders/shadow.frag.sisl). The [lit pass](Inlay/Renderer/shaders/lit.frag.sisl) uses world-space positions and normals. CMake tracks these files and embeds their source in the DLL. Rebuild the DLL after editing a built-in. Packaged games need no separate built-in shader files. Custom `.inlay` graphics, geometry and compute stages retain their native GLSL path.
 
-The renderer links a private snapshot of the standalone SiSL compiler from `Inlay/_dependencies/SiSL`. To develop against the separate compiler, set the CMake path `ENGINE_SISL_COMPILER_DIR` to its `Compiler/` directory. Refresh the snapshot when publishing compiler changes. The development kits need only the engine DLL. A material using `shaders/surface.sisl` loads two assets, `surface.vert.sisl` and `surface.frag.sisl`. The [SiSL adapter](Inlay/Renderer/source/sislShader.cpp) validates the pair, emits GLSL 430, maps mesh inputs and associates the generated uniform names with engine fields. See the [C++ example](CDevelopment/api.md#sisl-and-disk-caching) and [Lua example](LuaDevelopment/api.md#sisl-and-disk-caching).
+The renderer links a private snapshot of the standalone SiSL compiler from `Inlay/_dependencies/SiSL`. To develop against the separate compiler, set the CMake path `ENGINE_SISL_COMPILER_DIR` to its `Compiler/` directory. Before replacing the snapshot, compare the private checked-stage implementation and signed index checks with the incoming compiler. Run the compiler tests against the updated snapshot and bump the SiSL cache version when semantics or generated code change. The development kits need only the engine DLL. A material using `shaders/surface.sisl` loads two assets, `surface.vert.sisl` and `surface.frag.sisl`. The [SiSL adapter](Inlay/Renderer/source/sislShader.cpp) validates the pair, emits GLSL 430, maps mesh inputs and associates the generated uniform names with engine fields. See the [C++ example](CDevelopment/api.md#sisl-and-disk-caching) and [Lua example](LuaDevelopment/api.md#sisl-and-disk-caching).
 
 The [Windows shader cache](Inlay/Renderer/source/shaderCache.cpp) uses one stable slot per normalized asset path or built-in shader label. SiSL binaries use `.sislc` and native GLSL entries use `.bin`. It fingerprints both original SiSL files or all GLSL stages, the target revision, GPU vendor, renderer, GL and GLSL versions, and driver module timestamp when available. Bump the SiSL revision in the cache key when changing compiler output or engine bindings. A hit restores the linked program and its uniform, sampler and light-block aliases before the SiSL compiler runs. Inlay checks the driver's link result and obtains fresh uniform locations. A failed compile preserves the previous entry. Successful writes replace it atomically.
 

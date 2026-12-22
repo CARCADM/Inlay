@@ -27,7 +27,7 @@ DISTRIBUTION_DLLS = (ENGINE_DLL, "AtlasEngine.dll")
 RUNTIME_FILES = (
     "Launcher.exe", "luac.exe", ENGINE_DLL, "msvcp140.dll", "msvcp140_2.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", "Licenses/Lua.txt", "Licenses/SDL.txt",
-    "Licenses/GLM.txt", "Licenses/GLAD.txt", "Licenses/Jolt.txt",
+    "Licenses/GLM.txt", "Licenses/GLAD.txt", "Licenses/Jolt.txt", "Licenses/Assimp.txt",
 )
 OUTPUT_DIRECTORIES = {"build", "builds", "dist", "out", "debug", "release"}
 SKIP_DIRECTORIES = {"node_modules", "__pycache__", "cache", "cmakefiles", "temp", "tmp"}
@@ -184,17 +184,15 @@ def discover(project: Path) -> tuple[list[Path], list[Path], list[Path]]:
             if extension == ".zip" and is_game_archive(path):
                 continue
             if extension == ".lua":
+                with path.open("rb") as stream:
+                    prefix = stream.read(1)
+                if prefix == b"\x1b":
+                    raise PackagingError(f"Expected Lua source, found binary data in {relative}")
+                if relative == Path("Main.lua") and not prefix:
+                    raise PackagingError("Main.lua is empty. Supply a Lua application configuration")
                 scripts.append(relative)
             elif name not in SKIP_FILES and extension not in SKIP_EXTENSIONS:
                 assets.append(relative)
-            else:
-                continue
-            with path.open("rb") as stream:
-                prefix = stream.read(4)
-            if extension == ".lua" and prefix.startswith(b"\x1b"):
-                raise PackagingError(f"Expected Lua source, found binary data in {relative}")
-            if relative == Path("Main.lua") and not prefix:
-                raise PackagingError("Main.lua is empty. Supply a Lua application configuration")
 
     visit(project)
     if Path("Main.lua") not in scripts:
@@ -280,17 +278,30 @@ def publish(items: list[tuple[Path, Path]], overwrite: bool) -> None:
                 backups.append((backup, final))
             staged.rename(final)
             installed.append((staged, final))
-    except BaseException:
+    except BaseException as error:
+        # A locked game must not prevent restoration of its previous ZIP (or vice versa).
+        failures = []
         for staged, final in reversed(installed):
-            final.rename(staged)
+            try:
+                final.rename(staged)
+            except OSError as failure:
+                failures.append(f"Could not move new output {final}: {failure}")
         for backup, final in reversed(backups):
-            backup.rename(final)
+            try:
+                backup.rename(final)
+            except OSError as failure:
+                failures.append(f"Previous output retained at {backup}: {failure}")
+        if failures:
+            raise PackagingError(f"Publish failed: {error}\n" + "\n".join(failures)) from error
         raise
     for backup, _ in backups:
-        if backup.is_dir():
-            shutil.rmtree(backup)
-        else:
-            backup.unlink()
+        try:
+            if backup.is_dir():
+                shutil.rmtree(backup)
+            else:
+                backup.unlink()
+        except OSError as error:
+            logging.warning("Build published. Could not finish removing backup %s: %s", backup, error)
 
 
 def package(args: argparse.Namespace) -> None:
