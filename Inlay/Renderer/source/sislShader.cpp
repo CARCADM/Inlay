@@ -1,12 +1,10 @@
 #include "private/sislShader.hpp"
 
-#include "assets.hpp"
 #include "light.hpp"
 #include "sisl.hpp"
 
 #include <array>
-#include <fstream>
-#include <sstream>
+#include <cctype>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -21,7 +19,7 @@ std::string uniformName(const sisl::Binding& binding)
     static const std::unordered_set<std::string> materialFields{
         "baseColor", "ambientColor", "diffuseColor", "specularColor", "shininess",
         "opacity", "alphaCutoff", "metallic", "roughness", "ambientOcclusion",
-        "normalScale", "emissiveColor", "emissiveStrength"
+        "normalScale", "packedMetalRough", "ignoreTextureAlpha", "emissiveColor", "emissiveStrength"
     };
     static const std::unordered_set<std::string> sceneFields{
         "linearOutput", "model", "viewProjection", "normalMatrix", "uvOffset", "uvScale",
@@ -97,10 +95,10 @@ void mapStorage(const sisl::Binding& binding, SislShader& shader)
                                         " must be " + type + " " + fields[i]);
         }
     }
-    shader.aliases.emplace(binding.blockName, "SceneLights");
+    shader.aliases.emplace(binding.blockName.empty() ? binding.generatedName : binding.blockName, "SceneLights");
 }
 
-void mapAttributes(sisl::StageSource& stage)
+void mapAttributes(sisl::StageSource& stage, bool hlsl)
 {
     // Standalone SiSL numbers inputs in declaration order. The engine uses a fixed mesh layout.
     static const std::unordered_map<std::string, unsigned> slots{
@@ -116,6 +114,15 @@ void mapAttributes(sisl::StageSource& stage)
         if (slot > 2 || !used.insert(slot).second) {
             throw std::invalid_argument("unsupported or duplicate vertex slot for " + binding.name);
         }
+        if (hlsl) {
+            const auto type = slot == 2 ? "float2 " : "float3 ";
+            const auto prefix = type + binding.generatedName + " : TEXCOORD";
+            const auto pos = stage.source.find(prefix + std::to_string(binding.slot) + ";");
+            if (pos == std::string::npos)
+                throw std::invalid_argument("expected " + std::string(type) + binding.name);
+            stage.source.replace(pos + prefix.size(), 1, std::to_string(slot));
+            continue;
+        }
         const auto type = slot == 2 ? "vec2 " : "vec3 ";
         const auto layout = "layout(location = " + std::to_string(binding.slot) + ")";
         const auto pos = stage.source.find(layout + " in " + type + binding.generatedName + ";");
@@ -126,28 +133,60 @@ void mapAttributes(sisl::StageSource& stage)
     }
 }
 
-} // namespace
-
-std::string readSislStage(const std::string& filename)
+void adaptHlsl(sisl::Program& program, const std::string& filename)
 {
-    std::ifstream input(Assets::resolve(filename), std::ios::binary);
-    if (!input) {
-        throw std::runtime_error(filename + ": cannot open SiSL stage");
+    // SiSL clip coordinates use symmetric depth. Flip offscreen shadow and
+    // display vertices so their textures retain Inlay's bottom-left origin.
+    auto& code = program.vertex.source;
+    const auto end = code.rfind("return result;");
+    if (end == std::string::npos) throw std::runtime_error(filename + ": missing vertex output");
+    std::string fix = "result.sislPosition.z = dot(result.sislPosition.zw, float2(0.5, 0.5));\n";
+    if (filename == "Scene shadow depth shader" || filename == "Display pass" || filename == "Bloom pass")
+        fix += "    result.sislPosition.y = -result.sislPosition.y;\n";
+    code.insert(end, fix);
+
+    // D3D screen-space Y increases downward. Keep the sign of SiSL dFdy,
+    // particularly for tangent frames reconstructed from UV derivatives.
+    auto& pixel = program.fragment.source;
+    for (auto pos = pixel.find("ddy("); pos != std::string::npos; pos = pixel.find("ddy(", pos + 4)) {
+        if (pos && (std::isalnum(static_cast<unsigned char>(pixel[pos - 1])) || pixel[pos - 1] == '_'))
+            continue;
+        pixel.insert(pos, " -");
+        pos += 2;
     }
-    std::ostringstream source;
-    source << input.rdbuf();
-    if (input.bad() || source.bad()) {
-        throw std::runtime_error(filename + ": cannot read SiSL stage");
+
+    // Each material image has independent filtering, even if SiSL uses one
+    // sampler for several images. Pair sampler registers with texture slots.
+    for (auto* stage : {&program.vertex, &program.fragment}) {
+        auto& source = stage->source;
+        for (const auto& binding : stage->bindings) {
+            if (binding.kind != sisl::BindingKind::Sampler) continue;
+            const auto pos = source.find("SamplerState " + binding.generatedName + " :");
+            if (pos != std::string::npos) source.erase(pos, source.find(';', pos) + 1 - pos);
+        }
+        for (const auto& binding : stage->bindings) {
+            if (binding.kind != sisl::BindingKind::Texture) continue;
+            if (binding.slot >= 16) throw std::invalid_argument("DX11 material sampler limit exceeded");
+            const auto sampler = "engineSampler" + std::to_string(binding.slot);
+            const auto prefix = binding.generatedName + ".Sample(";
+            for (auto pos = source.find(prefix); pos != std::string::npos; pos = source.find(prefix, pos)) {
+                pos += prefix.size();
+                source.replace(pos, source.find(',', pos) - pos, sampler);
+            }
+            source.insert(0, "SamplerState " + sampler + " : register(s" +
+                             std::to_string(binding.slot) + ");\n");
+        }
     }
-    return source.str();
 }
 
+} // namespace
+
 SislShader compileSislShader(const std::string& filename, const std::string& vertex,
-                           const std::string& fragment)
+                           const std::string& fragment, bool hlsl)
 {
     sisl::Program program;
     try {
-        program = sisl::compile(vertex, fragment, sisl::Target::Glsl430);
+        program = sisl::compile(vertex, fragment, hlsl ? sisl::Target::Hlsl : sisl::Target::Glsl430);
     } catch (const std::runtime_error& error) {
         const bool asset = filename.size() >= 5 && filename.compare(filename.size() - 5, 5, ".sisl") == 0;
         const auto stem = asset ? filename.substr(0, filename.size() - 5) : filename;
@@ -161,7 +200,7 @@ SislShader compileSislShader(const std::string& filename, const std::string& ver
     }
     SislShader shader;
     try {
-        mapAttributes(program.vertex);
+        mapAttributes(program.vertex, hlsl);
         std::unordered_set<std::string> textures;
         for (const auto* stage : {&program.vertex, &program.fragment}) {
             for (const auto& binding : stage->bindings) {
@@ -170,7 +209,8 @@ SislShader compileSislShader(const std::string& filename, const std::string& ver
                     shader.aliases.emplace(binding.generatedName, output ? binding.name : uniformName(binding));
                 } else if (binding.kind == sisl::BindingKind::Storage) {
                     mapStorage(binding, shader);
-                } else if (binding.kind == sisl::BindingKind::CombinedSampler) {
+                } else if (binding.kind == sisl::BindingKind::CombinedSampler ||
+                           binding.kind == sisl::BindingKind::Texture) {
                     const auto slot = filename == "Display pass" && binding.name == "bloomTexture"
                         ? binding.name : textureName(binding);
                     if (!textures.insert(slot).second) {
@@ -183,6 +223,7 @@ SislShader compileSislShader(const std::string& filename, const std::string& ver
     } catch (const std::invalid_argument& error) {
         throw std::invalid_argument(filename + ": " + error.what());
     }
+    if (hlsl) adaptHlsl(program, filename);
     shader.vertex = std::move(program.vertex.source);
     shader.fragment = std::move(program.fragment.source);
     return shader;

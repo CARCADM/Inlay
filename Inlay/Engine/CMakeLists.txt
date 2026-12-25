@@ -1,8 +1,12 @@
 add_library(EngineRuntime OBJECT
+    source/backendSelection.cpp
     source/event.cpp
     source/transform.cpp
     source/util.cpp
     source/window.cpp
+    source/windowGraphics.cpp
+    source/opengl/windowGraphics.cpp
+    source/dx11/windowGraphics.cpp
 )
 add_library(Engine::Core ALIAS EngineRuntime)
 target_compile_definitions(EngineRuntime PRIVATE ENGINE_BUILD)
@@ -16,5 +20,5 @@ target_link_libraries(EngineMathTypes INTERFACE glm::glm)
 
 target_link_libraries(EngineRuntime
     PUBLIC Engine::MathTypes
-    PRIVATE SDL3::SDL3-static glad
+    PRIVATE SDL3::SDL3-static glad d3d11 dxgi
 )

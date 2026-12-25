@@ -4,6 +4,7 @@
 #include "engine_export.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 /** @brief Own a simulation of up to 1024 rigid bodies. Access one world from one thread.
@@ -23,7 +24,8 @@ public:
      *  500 units per second and angular speed at 15 pi radians per second. */
     ENGINE_API BodyId addBody(const PhysicsObject& object, float gravityFactor = 1.0f);
     /** @brief Replace all body settings and pose, preserving the ID and any linked transform.
-     *  Use for collider or mass changes. The previous body survives invalid input. */
+     *  Use for collider or mass changes. A linked body must respect the scene hierarchy.
+     *  The previous body survives invalid input. */
     ENGINE_API void replaceBody(BodyId id, const PhysicsObject& object, float gravityFactor = 1.0f);
     /** @brief Rebuild a collider at a new pose and scale, preserving motion and gravity. */
     ENGINE_API void setTransform(BodyId id, const Transform& transform);
@@ -48,20 +50,17 @@ public:
 
 private:
     friend class Scene;
-    // Scene storage keeps these transform addresses stable until detachment.
+    // Scene owns stable links and callback targets until the world detaches them.
     struct Link {
         PhysicsWorld* world = nullptr;
         BodyId id = 0;
-        Transform* output = nullptr;
-        Transform* mirror = nullptr;
-
-        void publish(const Transform& pose) const noexcept
-        {
-            *output = pose;
-            if (mirror) *mirror = pose;
-        }
+        bool dynamic = false;
+        std::function<void(const PhysicsObject&)> validate;
+        std::function<void(const Transform&)> publish;
     };
-    void linkBody(BodyId id, Link& link, Transform& output);
+    void linkBody(BodyId id, Link& link);
+    // Commit during the same scene edit, while the linked body is still alive.
+    std::function<void()> prepareStaticMove(BodyId id, const Transform& pose);
     BodyId createBody(const PhysicsObject& object, float gravityFactor);
     struct State;
     std::unique_ptr<State> state_;

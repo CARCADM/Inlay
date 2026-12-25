@@ -390,6 +390,8 @@ void setSurface(Renderer& mesh, Bindings& scene, const Options& options, Materia
     surface.alphaCutoff = options.scalar("alphaCutoff", surface.alphaCutoff);
     if (!(surface.alphaCutoff >= 0 && surface.alphaCutoff <= 1))
         throw std::invalid_argument("Material alphaCutoff must be in [0,1]");
+    surface.packedMetalRough = options.flag("packedMetalRough", surface.packedMetalRough);
+    surface.ignoreTextureAlpha = options.flag("ignoreTextureAlpha", surface.ignoreTextureAlpha);
     surface.castShadows = options.flag("castShadows", surface.castShadows);
     surface.receiveShadows = options.flag("receiveShadows", surface.receiveShadows);
     if (!surface.shader.valid())
@@ -483,12 +485,121 @@ int alive(lua_State* lua, Bindings& scene)
     return 1;
 }
 
+int animationHas(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.hasAnimator(entityAt(lua)));
+    return 1;
+}
+
+int animationClips(lua_State* lua, Bindings& scene)
+{
+    const auto names = scene.entities.animator(entityAt(lua)).clips();
+    lua_createtable(lua, static_cast<int>(names.size()), 0);
+    lua_Integer index = 1;
+    for (const auto& name : names) {
+        lua_pushlstring(lua, name.data(), name.size());
+        lua_rawseti(lua, -2, index++);
+    }
+    return 1;
+}
+
+int animationPlay(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).play(text(lua, 2));
+    return 0;
+}
+
+int animationCrossFade(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).crossFade(text(lua, 2), number(lua, 3));
+    return 0;
+}
+
+int animationPause(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).pause();
+    return 0;
+}
+
+int animationResume(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).resume();
+    return 0;
+}
+
+int animationStop(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).stop();
+    return 0;
+}
+
+int animationSeek(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).seek(number(lua, 2));
+    return 0;
+}
+
+int animationSetSpeed(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).setSpeed(number(lua, 2));
+    return 0;
+}
+
+int animationSetLooping(lua_State* lua, Bindings& scene)
+{
+    scene.entities.animator(entityAt(lua)).setLooping(boolean(lua, 2));
+    return 0;
+}
+
+int animationCurrent(lua_State* lua, Bindings& scene)
+{
+    lua_pushstring(lua, scene.entities.animator(entityAt(lua)).current().c_str());
+    return 1;
+}
+
+int animationPlaying(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.animator(entityAt(lua)).playing());
+    return 1;
+}
+
+int animationTime(lua_State* lua, Bindings& scene)
+{
+    lua_pushnumber(lua, scene.entities.animator(entityAt(lua)).time());
+    return 1;
+}
+
+int animationDuration(lua_State* lua, Bindings& scene)
+{
+    lua_pushnumber(lua, scene.entities.animator(entityAt(lua)).duration());
+    return 1;
+}
+
+int animationSpeed(lua_State* lua, Bindings& scene)
+{
+    lua_pushnumber(lua, scene.entities.animator(entityAt(lua)).speed());
+    return 1;
+}
+
+int animationLooping(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.animator(entityAt(lua)).looping());
+    return 1;
+}
+
+int animationUpdate(lua_State* lua, Bindings& scene)
+{
+    scene.entities.updateAnimations(number(lua, 1));
+    return 0;
+}
+
 int queryEntities(lua_State* lua, Bindings& scene)
 {
     auto required = Component::Transform;
     for (int i = 1; i <= lua_gettop(lua); ++i) {
         const auto name = text(lua, i);
         if (name == "mesh") required = required | Component::Mesh;
+        else if (name == "animator") required = required | Component::Animator;
         else if (name == "rigidBody") required = required | Component::RigidBody;
         else if (name != "transform") throw std::invalid_argument("Unknown component: " + name);
     }
@@ -543,9 +654,8 @@ int entityVisible(lua_State* lua, Bindings& scene)
     return 0;
 }
 
-int entityTransform(lua_State* lua, Bindings& scene)
+int pushEntityPose(lua_State* lua, const Transform& pose)
 {
-    const auto& pose = scene.entities.transform(entityAt(lua));
     lua_createtable(lua, 0, 3);
     pushVector(lua, pose.position);
     lua_setfield(lua, -2, "position");
@@ -554,6 +664,85 @@ int entityTransform(lua_State* lua, Bindings& scene)
     pushVector(lua, pose.scale);
     lua_setfield(lua, -2, "scale");
     return 1;
+}
+
+int entityTransform(lua_State* lua, Bindings& scene)
+{
+    return pushEntityPose(lua, scene.entities.transform(entityAt(lua)));
+}
+
+int entityLocalTransform(lua_State* lua, Bindings& scene)
+{
+    return pushEntityPose(lua, scene.entities.localTransform(entityAt(lua)));
+}
+
+int setEntityLocalTransform(lua_State* lua, Bindings& scene)
+{
+    const auto id = entityAt(lua);
+    scene.entities.setLocalTransform(id, Options(lua, 2).transform(scene.entities.localTransform(id)));
+    return 0;
+}
+
+int destroyEntityTree(lua_State* lua, Bindings& scene)
+{
+    lua_pushboolean(lua, scene.entities.destroyTree(entityAt(lua)));
+    return 1;
+}
+
+int loadEntityModel(lua_State* lua, Bindings& scene)
+{
+    if (!scene.window) throw std::logic_error("Load models in Start or Update");
+    lua_pushinteger(lua, static_cast<lua_Integer>(scene.entities.loadModel(text(lua, 1))));
+    return 1;
+}
+
+int entityName(lua_State* lua, Bindings& scene)
+{
+    const auto& name = scene.entities.name(entityAt(lua));
+    lua_pushlstring(lua, name.data(), name.size());
+    return 1;
+}
+
+int setEntityName(lua_State* lua, Bindings& scene)
+{
+    scene.entities.setName(entityAt(lua), text(lua, 2));
+    return 0;
+}
+
+int findEntityChild(lua_State* lua, Bindings& scene)
+{
+    const auto child = scene.entities.findChild(entityAt(lua), text(lua, 2),
+                                                lua_isnoneornil(lua, 3) || boolean(lua, 3));
+    if (child == Entity{}) lua_pushnil(lua);
+    else lua_pushinteger(lua, static_cast<lua_Integer>(child));
+    return 1;
+}
+
+int entityParent(lua_State* lua, Bindings& scene)
+{
+    const auto parent = scene.entities.parent(entityAt(lua));
+    if (parent == Entity{}) lua_pushnil(lua);
+    else lua_pushinteger(lua, static_cast<lua_Integer>(parent));
+    return 1;
+}
+
+int entityChildren(lua_State* lua, Bindings& scene)
+{
+    const auto children = scene.entities.children(entityAt(lua));
+    lua_createtable(lua, static_cast<int>(children.size()), 0);
+    lua_Integer index = 1;
+    for (auto child : children) {
+        lua_pushinteger(lua, static_cast<lua_Integer>(child));
+        lua_rawseti(lua, -2, index++);
+    }
+    return 1;
+}
+
+int setEntityParent(lua_State* lua, Bindings& scene)
+{
+    const auto parent = lua_isnoneornil(lua, 2) ? Entity{} : entityAt(lua, 2);
+    scene.entities.setParent(entityAt(lua), parent, lua_isnoneornil(lua, 3) || boolean(lua, 3));
+    return 0;
 }
 
 int setEntityTransform(lua_State* lua, Bindings& scene)
@@ -1113,6 +1302,27 @@ int getOcclusionCulling(lua_State* lua, Bindings&)
     return 1;
 }
 
+int getBackend(lua_State* lua, Bindings&)
+{
+    lua_pushstring(lua, Core::backend() == GraphicsBackend::DX11 ? "DX11" : "OpenGL");
+    return 1;
+}
+
+int preferredBackend(lua_State* lua, Bindings&)
+{
+    lua_pushstring(lua, Core::preferredBackend() == GraphicsBackend::DX11 ? "DX11" : "OpenGL");
+    return 1;
+}
+
+int setBackend(lua_State* lua, Bindings&)
+{
+    const auto name = text(lua, 1);
+    if (name == "DX11") Core::setBackend(GraphicsBackend::DX11);
+    else if (name == "OpenGL") Core::setBackend(GraphicsBackend::OpenGL);
+    else throw std::invalid_argument("Expected OpenGL or DX11");
+    return 0;
+}
+
 int setGamma(lua_State* lua, Bindings&)
 {
     Core::setGamma(number(lua, 1));
@@ -1331,13 +1541,40 @@ void Bindings::install(lua_State* lua)
         {"setSampling", invoke<setSampling>}, {"editLight", invoke<editLight>},
         {"setLighting", invoke<setLighting>}, {nullptr, nullptr}
     };
+    const luaL_Reg animationMethods[] = {
+        {"has", invoke<animationHas>},
+        {"clips", invoke<animationClips>},
+        {"play", invoke<animationPlay>},
+        {"crossFade", invoke<animationCrossFade>},
+        {"pause", invoke<animationPause>},
+        {"resume", invoke<animationResume>},
+        {"stop", invoke<animationStop>},
+        {"seek", invoke<animationSeek>},
+        {"setSpeed", invoke<animationSetSpeed>},
+        {"setLooping", invoke<animationSetLooping>},
+        {"current", invoke<animationCurrent>},
+        {"playing", invoke<animationPlaying>},
+        {"time", invoke<animationTime>},
+        {"duration", invoke<animationDuration>},
+        {"speed", invoke<animationSpeed>},
+        {"looping", invoke<animationLooping>},
+        {"update", invoke<animationUpdate>},
+        {nullptr, nullptr}
+    };
     const luaL_Reg entityMethods[] = {
+        {"destroyTree", invoke<destroyEntityTree>},
+        {"loadModel", invoke<loadEntityModel>}, {"findChild", invoke<findEntityChild>},
+        {"name", invoke<entityName>}, {"setName", invoke<setEntityName>},
         {"create", invoke<createEntity>}, {"destroy", invoke<destroyEntity>},
         {"alive", invoke<alive>}, {"query", invoke<queryEntities>},
         {"mesh", invoke<entityMesh>}, {"bodyId", invoke<entityBodyId>},
         {"setMesh", invoke<setEntityMesh>}, {"removeMesh", invoke<removeEntityMesh>},
         {"setBody", invoke<setEntityBody>}, {"removeBody", invoke<removeEntityBody>},
         {"setVisible", invoke<entityVisible>},
+        {"parent", invoke<entityParent>}, {"children", invoke<entityChildren>},
+        {"setParent", invoke<setEntityParent>},
+        {"getLocalTransform", invoke<entityLocalTransform>},
+        {"setLocalTransform", invoke<setEntityLocalTransform>},
         {"getTransform", invoke<entityTransform>}, {"setTransform", invoke<setEntityTransform>},
         {"setColor", invoke<setColor>}, {"updateMaterial", invoke<updateMaterial>},
         {"bodyMotion", invoke<withBody<bodyMotion>>}, {"setVelocity", invoke<withBody<setVelocity>>},
@@ -1361,6 +1598,8 @@ void Bindings::install(lua_State* lua)
         {"setBloom", invoke<setBloom>}, {"bloom", invoke<getBloom>},
         {"setOcclusionCulling", invoke<setOcclusionCulling>},
         {"occlusionCulling", invoke<getOcclusionCulling>},
+        {"backend", invoke<getBackend>}, {"setBackend", invoke<setBackend>},
+        {"preferredBackend", invoke<preferredBackend>},
         {"setGamma", invoke<setGamma>}, {"gamma", invoke<getGamma>},
         {"graphicsSettings", invoke<settings>}, {"setGraphicsSettings", invoke<setSettings>},
         {"resetGraphicsSettings", invoke<resetSettings>}, {nullptr, nullptr}
@@ -1369,6 +1608,7 @@ void Bindings::install(lua_State* lua)
     installTable(lua, "Shader", shader);
     installTable(lua, "Renderer", renderer);
     installTable(lua, "Physics", physics);
+    installTable(lua, "Animator", animationMethods);
     installTable(lua, "Entity", entityMethods);
     installTable(lua, "Core", graphics);
 }

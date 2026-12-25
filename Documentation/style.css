@@ -24,8 +24,7 @@ a:hover { text-decoration-thickness: 2px; }
 .bar a { color: white; text-decoration: none; }
 .brand { display: flex; gap: 10px; align-items: center; font-size: 1.2rem; font-weight: 750; }
 .brand > span:last-child { font-size: .82rem; color: #dbd2e5; font-weight: 500; }
-.mark { display: inline-grid; width: 22px; height: 22px; transform: rotate(45deg); border: 2px solid var(--silver); border-radius: 17%; place-items: center; flex-shrink: 0; }
-.mark::after { content: ""; width: 47%; height: 47%; background: var(--silver); border-radius: 15%; }
+.mark { display: block; width: 22px; height: auto; flex-shrink: 0; }
 .bar nav { display: flex; gap: 4px; margin-left: auto; }
 .bar nav a, .source { padding: 5px 10px; border-radius: 5px; white-space: nowrap; }
 .bar nav a:hover, .bar nav [aria-current="page"] { background: #ffffff26; }
@@ -42,7 +41,7 @@ h3 { font-size: 1.31rem; }
 .primary { background: var(--purple); color: white; }
 .primary:hover { background: #543177; }
 .emblem { display: grid; place-items: center; overflow: hidden; background: repeating-linear-gradient(135deg, transparent 0 29px, #ffffff13 30px 31px), var(--purple); }
-.emblem .mark { width: min(46%, 180px); height: auto; aspect-ratio: 1; border-width: 4px; }
+.emblem .mark { width: min(46%, 200px); height: auto; }
 .section { margin-block: 40px; }
 .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
 .card, .requirements { border: 1px solid var(--line); border-radius: 12px; padding: 24px; background: white; }

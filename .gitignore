@@ -8,7 +8,6 @@
 .shader-cache/
 .atlas-shaders/
 /Inlay/build/
-/CDevelopment/build/
 
 # Independent local checkout
 /Inlay/Inlay/

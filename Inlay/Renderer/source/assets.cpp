@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "private/backendSelection.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -10,6 +11,9 @@ std::filesystem::path assetRoot;
 void Assets::setRoot(const std::filesystem::path& directory)
 {
     assetRoot = std::filesystem::absolute(directory).lexically_normal();
+    auto root = assetRoot;
+    if (root.filename().empty()) root = root.parent_path();
+    backendSelection::project(root.parent_path());
 }
 
 std::filesystem::path Assets::root()

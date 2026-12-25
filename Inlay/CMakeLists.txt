@@ -40,7 +40,7 @@ set(ENGINE_SISL_COMPILER_DIR "${ENGINE_DEPENDENCIES_DIR}/SiSL"
     CACHE PATH "SiSL Compiler module, optionally pointing at the standalone checkout")
 add_subdirectory("${ENGINE_SISL_COMPILER_DIR}" sisl EXCLUDE_FROM_ALL)
 
-# Assimp 5.4.3 is private to the renderer. Build only the OBJ importer.
+# Assimp 5.4.3 is private to the renderer. Build the OBJ and glTF importers.
 function(addEngineAssimp)
     set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
     foreach(option IN ITEMS BUILD_SHARED_LIBS ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT
@@ -49,6 +49,7 @@ function(addEngineAssimp)
     endforeach()
     set(ASSIMP_NO_EXPORT ON)
     set(ASSIMP_BUILD_OBJ_IMPORTER ON)
+    set(ASSIMP_BUILD_GLTF_IMPORTER ON)
     set(ASSIMP_BUILD_ZLIB ON)
     add_subdirectory(_dependencies/assimp EXCLUDE_FROM_ALL)
 endfunction()
@@ -60,7 +61,9 @@ add_subdirectory(Physics)
 add_subdirectory(Gameplay)
 
 add_library(${PROJECT_NAME} SHARED)
-target_link_libraries(${PROJECT_NAME} PRIVATE Engine::Core Engine::Renderer Engine::Physics Engine::Gameplay)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    Engine::Core Engine::Renderer Engine::OpenGL Engine::DX11 Engine::Physics Engine::Gameplay
+)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 target_include_directories(${PROJECT_NAME} PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "engine_export.hpp"
+#include "graphicsBackend.hpp"
 
 #include <glm/glm.hpp>
+#include <vector>
 
 /** @brief Vertex winding that marks a front-facing triangle. */
 enum class FrontFaceWinding { CounterClockwise, Clockwise };
@@ -43,9 +45,20 @@ struct GraphicsSettings {
     RasterMode rasterMode = RasterMode::Fill;
 };
 
-/** @brief Configure the shared render context on the main thread after creating a Window. */
+/** @brief Configure graphics on the main thread. Backend selection is available before window creation. */
 class Core {
 public:
+    /** @brief Active API for this process. Set the asset root before the first graphics call. */
+    static ENGINE_API GraphicsBackend backend();
+    /** @brief Read inlay.renderer beside assets/. Defaults to OpenGL if missing. Invalid values throw. */
+    static ENGINE_API GraphicsBackend preferredBackend();
+    /** @brief Save the project API for the next launch. Main thread. Throws on write failure. */
+    static ENGINE_API void setBackend(GraphicsBackend backend);
+
+    /** @brief Synchronously read the selected scene before present, bottom-left origin, packed RGBA8.
+     *  For diagnostics only. Readback waits for GPU work and clamps HDR values. */
+    static ENGINE_API std::vector<unsigned char> readPixels(int x, int y, int width, int height);
+
     /** @brief Configure the next frame across windows. Exposure must be finite and positive. */
     static ENGINE_API void setHDR(const HDRSettings& settings);
     /** @brief Copy the requested HDR settings. */

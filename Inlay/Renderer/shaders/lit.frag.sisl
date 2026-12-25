@@ -36,6 +36,8 @@ fragment lit {
     uniform vec3 baseColor;
     uniform vec3 ambientColor;
     uniform vec3 diffuseColor;
+    uniform bool packedMetalRough;
+    uniform bool ignoreTextureAlpha;
     uniform float metallic;
     uniform float roughness;
     uniform float ambientOcclusion;
@@ -261,8 +263,14 @@ fragment lit {
     let perceptualRoughness = roughness;
     let ao = ambientOcclusion;
     let emission = emissiveColor * emissiveStrength;
-    if (hasMetallicMap) { metal *= sample(metallicMap, surfaceSampler, surfaceUV).r; }
-    if (hasRoughnessMap) { perceptualRoughness *= sample(roughnessMap, surfaceSampler, surfaceUV).r; }
+    if (hasMetallicMap) {
+        let channels = sample(metallicMap, surfaceSampler, surfaceUV);
+        metal *= packedMetalRough ? channels.b : channels.r;
+    }
+    if (hasRoughnessMap) {
+        let channels = sample(roughnessMap, surfaceSampler, surfaceUV);
+        perceptualRoughness *= packedMetalRough ? channels.g : channels.r;
+    }
     if (hasOcclusionMap) { ao *= sample(occlusionMap, surfaceSampler, surfaceUV).r; }
     if (hasEmissiveMap) { emission *= linearRGB(sample(emissiveMap, surfaceSampler, surfaceUV).rgb); }
     let surface = Surface(base * diffuseColor * (1 - metal),
@@ -276,5 +284,5 @@ fragment lit {
             color += sceneLight(i, surface, worldPosition, n, v, dx, dy);
         }
     }
-    fragmentColor = vec4(linearOutput ? clamp(color, 0, 65504) : displayRGB(color), surfaceAlpha(texel.a));
+    fragmentColor = vec4(linearOutput ? clamp(color, 0, 65504) : displayRGB(color), surfaceAlpha(ignoreTextureAlpha ? 1.0 : texel.a));
 }

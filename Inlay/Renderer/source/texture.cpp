@@ -1,16 +1,16 @@
 #include "texture.hpp"
 
 #include "assets.hpp"
+#include "private/backend.hpp"
 #include "windowpresentation.hpp"
 
-#include <glad/gl.h>
+#include <array>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <map>
-#include <tuple>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -67,8 +67,7 @@ void checkLayout(ImageLayout& layout, int width, int height, std::size_t faces,
     }
 }
 
-Image readImage(const std::filesystem::path& path, GLint maximumSize,
-                std::size_t faces, ImageLayout& layout)
+std::vector<stbi_uc> readBytes(const std::filesystem::path& path)
 {
     const auto filename = path.u8string();
 
@@ -82,6 +81,12 @@ Image readImage(const std::filesystem::path& path, GLint maximumSize,
     if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
         throw std::runtime_error("Could not read texture '" + filename + "'");
 
+    return bytes;
+}
+
+Image decodeImage(const std::vector<stbi_uc>& bytes, const std::string& filename,
+                  int maximumSize, std::size_t faces, ImageLayout& layout)
+{
     Image image;
     int channels = 0;
     if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()),
@@ -111,31 +116,10 @@ Image readImage(const std::filesystem::path& path, GLint maximumSize,
     return image;
 }
 
-GLint wrapMode(TextureWrap wrap)
-{
-    switch (wrap) {
-    case TextureWrap::Repeat: return GL_REPEAT;
-    case TextureWrap::MirroredRepeat: return GL_MIRRORED_REPEAT;
-    case TextureWrap::ClampToEdge: return GL_CLAMP_TO_EDGE;
-    }
-    return GL_CLAMP_TO_EDGE;
-}
-
-GLint minFilter(const TextureSampling& sampling)
-{
-    const bool linear = sampling.minFilter == TextureFilter::Linear;
-    switch (sampling.mipmap) {
-    case MipmapFilter::Nearest: return linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
-    case MipmapFilter::Linear: return linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
-    case MipmapFilter::Disabled: break;
-    }
-    return linear ? GL_LINEAR : GL_NEAREST;
-}
 }
 
 struct Texture::State {
     using Paths = std::vector<std::filesystem::path>;
-    using SamplerKey = std::tuple<TextureWrap, TextureWrap, TextureWrap, TextureFilter, TextureFilter, MipmapFilter>;
 
     static auto& cache()
     {
@@ -147,13 +131,13 @@ struct Texture::State {
     std::uint64_t lastUse = 0;
     std::uint64_t revision = 0;
     Paths paths;
-    std::map<SamplerKey, GLuint> samplers;
-    GLuint id = 0;
-    GLenum target;
+    std::vector<stbi_uc> encoded;
+    graphics::Handle<graphics::Image> gpu;
+    bool cube;
     int width = 0, height = 0, levels = 0;
     bool transparent = false;
 
-    explicit State(GLenum target) : target(target) {}
+    explicit State(bool cube) : cube(cube) {}
     ~State()
     {
         if (!paths.empty()) cache().erase(paths);
@@ -162,11 +146,8 @@ struct Texture::State {
 
     bool release() noexcept
     {
-        if (!id) return false;
-        for (const auto& sampler : samplers) glDeleteSamplers(1, &sampler.second);
-        samplers.clear();
-        glDeleteTextures(1, &id);
-        id = 0;
+        if (!gpu) return false;
+        gpu.reset();
         pool.used -= bytes;
         --pool.count;
         // Cached cutout shadows must recheck the alpha mask after an unload.
@@ -182,24 +163,7 @@ struct Texture::State {
         pool = {};
     }
 
-    GLuint sampler(const TextureSampling& settings)
-    {
-        const SamplerKey key{settings.wrapU, settings.wrapV, settings.wrapW, settings.minFilter,
-                             settings.magFilter, settings.mipmap};
-        auto& handle = samplers[key];
-        if (handle) return handle;
-        glGenSamplers(1, &handle);
-        if (!handle) throw std::runtime_error("Could not create a texture sampler");
-        glSamplerParameteri(handle, GL_TEXTURE_WRAP_S, wrapMode(settings.wrapU));
-        glSamplerParameteri(handle, GL_TEXTURE_WRAP_T, wrapMode(settings.wrapV));
-        glSamplerParameteri(handle, GL_TEXTURE_WRAP_R, wrapMode(settings.wrapW));
-        glSamplerParameteri(handle, GL_TEXTURE_MIN_FILTER, minFilter(settings));
-        glSamplerParameteri(handle, GL_TEXTURE_MAG_FILTER,
-                            settings.magFilter == TextureFilter::Linear ? GL_LINEAR : GL_NEAREST);
-        return handle;
-    }
-
-    static Texture load(GLenum target, std::initializer_list<std::string> filenames)
+    static Texture load(bool cube, std::initializer_list<std::string> filenames)
     {
         // One resolved path identifies a 2D image. Six ordered paths identify a cubemap.
         Paths paths;
@@ -211,7 +175,7 @@ struct Texture::State {
                 return Texture(std::move(shared));
             }
         }
-        auto state = std::make_shared<State>(target);
+        auto state = std::make_shared<State>(cube);
         state->paths = std::move(paths);
         state->ensureResident();
         cache()[state->paths] = state;
@@ -220,33 +184,28 @@ struct Texture::State {
 
     void ensureResident()
     {
-        if (!id) upload();
+        if (!gpu) upload();
         lastUse = ++pool.clock;
     }
 
     void upload()
     {
-        if (!glad_glGenTextures || !glGetString(GL_VERSION))
+        if (!graphics::device().available())
             throw std::runtime_error("Create a Window before loading textures");
-        const bool cube = target == GL_TEXTURE_CUBE_MAP;
-        GLint maximumSize = 0;
-        glGetIntegerv(cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maximumSize);
+        const int maximumSize = graphics::device().maximumImageSize(cube);
         bool hasAlpha = false;
         ImageLayout layout;
         std::vector<Image> images;
         images.reserve(paths.size());
-        for (const auto& path : paths) {
-            images.push_back(readImage(path, maximumSize, paths.size(), layout));
+        const auto faces = cube ? 6u : 1u;
+        for (unsigned i = 0; i < faces; ++i) {
+            const auto& path = paths[i];
+            const auto file = encoded.empty() ? readBytes(path) : std::vector<stbi_uc>{};
+            images.push_back(decodeImage(encoded.empty() ? file : encoded, path.u8string(),
+                                         maximumSize, faces, layout));
             hasAlpha |= images.back().transparent;
         }
-        const auto filename = paths.front().u8string();
-
-        GLint previous = 0;
-        glGetIntegerv(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &previous);
-        GLuint pending = 0;
-        glGenTextures(1, &pending);
-        if (!pending) throw std::runtime_error("Could not allocate texture '" + filename + "'");
-        glBindTexture(target, pending);
+        std::array<const unsigned char*, 6> pixelsByFace{};
         for (std::size_t i = 0; i < images.size(); ++i) {
             const auto& image = images[i];
             if (!cube) {
@@ -257,22 +216,11 @@ struct Texture::State {
                     std::swap_ranges(pixels + y * stride, pixels + (y + 1) * stride,
                                      pixels + (image.height - 1 - y) * stride);
             }
-            const GLenum face = cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(i) : target;
-            glTexImage2D(face, 0, GL_RGBA8, image.width, image.height, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.get());
+            pixelsByFace[i] = image.pixels.get();
         }
-        glGenerateMipmap(target);
-        GLint generatedWidth = 0;
-        glGetTexLevelParameteriv(cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : target,
-                                 layout.levels - 1, GL_TEXTURE_WIDTH, &generatedWidth);
-        glBindTexture(target, static_cast<GLuint>(previous));
-        if (generatedWidth != 1) {
-            glDeleteTextures(1, &pending);
-            throw std::runtime_error("Could not upload texture or generate mipmaps for '" + filename + "'");
-        }
-
         // Publish only a complete image. A failed retry retains the prior signature and metadata.
-        id = pending;
+        gpu = graphics::device().uploadImage(layout.width, layout.height, layout.levels, cube,
+                                    pixelsByFace, paths.front().u8string());
         width = images.front().width;
         height = images.front().height;
         levels = layout.levels;
@@ -285,34 +233,52 @@ struct Texture::State {
 };
 
 Texture::Texture(std::shared_ptr<State> state) : state_(std::move(state)) {}
-Texture Texture::load2D(const std::string& filename) { return State::load(GL_TEXTURE_2D, {filename}); }
+Texture Texture::embedded(const std::string& model, unsigned index,
+                          const unsigned char* data, unsigned length)
+{
+    if (!data || !length || length > std::numeric_limits<int>::max())
+        throw std::runtime_error("Invalid embedded texture in " + model);
+    // Two elements distinguish model images from file and cubemap cache keys.
+    State::Paths key{Assets::resolve(model), std::to_string(index)};
+    auto& cache = State::cache();
+    auto state = cache[key].lock();
+    if (!state) {
+        state = std::make_shared<State>(false);
+        state->paths = key;
+        state->encoded.assign(data, data + length);
+        cache[key] = state;
+    }
+    state->ensureResident();
+    return Texture(std::move(state));
+}
+
+Texture Texture::load2D(const std::string& filename) { return State::load(false, {filename}); }
 Texture Texture::loadCubemap(const CubemapFaces& faces)
 {
-    return State::load(GL_TEXTURE_CUBE_MAP, {faces.positiveX, faces.negativeX,
+    return State::load(true, {faces.positiveX, faces.negativeX,
         faces.positiveY, faces.negativeY, faces.positiveZ, faces.negativeZ});
 }
 int Texture::width() const noexcept { return state_ ? state_->width : 0; }
 int Texture::height() const noexcept { return state_ ? state_->height : 0; }
 int Texture::mipLevels() const noexcept { return state_ ? state_->levels : 0; }
-bool Texture::isCubemap() const noexcept { return state_ && state_->target == GL_TEXTURE_CUBE_MAP; }
+bool Texture::isCubemap() const noexcept { return state_ && state_->cube; }
 std::uint64_t Texture::revision() const noexcept { return state_ ? state_->revision : 0; }
 
 bool Texture::hasTransparency(bool refresh) const
 {
-    if (refresh && state_ && !state_->id) state_->ensureResident();
+    if (refresh && state_ && !state_->gpu) state_->ensureResident();
     return state_ && state_->transparent;
 }
 
 void Texture::bind(unsigned int unit, const TextureSampling& sampling) const
 {
     state_->ensureResident();
-    glBindTexture(state_->target, state_->id);
-    glBindSampler(unit, state_->sampler(sampling));
+    graphics::device().bindImage(*state_->gpu, unit, sampling);
 }
 
 void GPUResourceManager::setBudget(std::uint64_t bytes)
 {
-    if (!glad_glGenTextures || !glGetString(GL_VERSION))
+    if (!graphics::device().available())
         throw std::logic_error("Create a Window before setting the texture budget");
     if (bytes && bytes < pool.used)
         throw std::invalid_argument("Budget below resident texture usage. Unload images or call trimTo first.");
@@ -331,7 +297,7 @@ std::uint64_t GPUResourceManager::sizeBytes(const Texture& texture) noexcept
 
 bool GPUResourceManager::isResident(const Texture& texture) noexcept
 {
-    return texture.state_ && texture.state_->id;
+    return texture.state_ && texture.state_->gpu;
 }
 
 void GPUResourceManager::load(const Texture& texture)
@@ -352,7 +318,7 @@ std::uint64_t GPUResourceManager::trimTo(std::uint64_t bytes)
 
     std::vector<std::shared_ptr<Texture::State>> images;
     for (const auto& entry : Texture::State::cache()) {
-        if (auto image = entry.second.lock(); image && image->id)
+        if (auto image = entry.second.lock(); image && image->gpu)
             images.push_back(std::move(image));
     }
     std::sort(images.begin(), images.end(), [](const auto& a, const auto& b) {
@@ -363,4 +329,9 @@ std::uint64_t GPUResourceManager::trimTo(std::uint64_t bytes)
         image->release();
     }
     return initial - pool.used;
+}
+
+void TextureAccess::bind(const TextureBinding& slot, unsigned unit)
+{
+    slot.image.bind(unit, slot.sampling);
 }

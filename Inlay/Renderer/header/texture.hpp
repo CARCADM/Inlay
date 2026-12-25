@@ -43,8 +43,12 @@ public:
 private:
     friend class GPUResourceManager;
     friend class Renderer;
+    friend struct ModelImporter;
+    static Texture embedded(const std::string& model, unsigned index,
+                            const unsigned char* data, unsigned length);
     friend class SpriteSheet;
     friend class ScopedTextureBindings;
+    friend struct TextureAccess;
     friend class DirectionalShadowMap;
     struct State;
     explicit Texture(std::shared_ptr<State> state);

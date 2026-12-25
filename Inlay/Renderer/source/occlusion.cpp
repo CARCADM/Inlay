@@ -1,57 +1,20 @@
 #include "private/occlusion.hpp"
 
-#include "private/shaderState.hpp"
 #include <algorithm>
 #include <cmath>
-#include <string>
+#include <utility>
 
 namespace {
 // Borrowed until another window is selected or this scene target is destroyed.
 HiZ* selected = nullptr;
-constexpr int tileSize = 4;
 constexpr float depthBias = 0.00001f;
-
-// SiSL graphics stages cannot fetch individual multisample depths. Reduce the
-// actual depth attachment before color resolve so even one uncovered sample wins.
-const std::string computeSource = "#version 430 core\n#define TILE " + std::to_string(tileSize) + R"(
-layout(local_size_x=8, local_size_y=8) in;
-layout(binding=0) uniform sampler2D singleDepth;
-layout(binding=1) uniform sampler2DMS multiDepth;
-layout(std430, binding=1) writeonly buffer Tiles { float depths[]; };
-uniform ivec2 origin;
-uniform ivec2 region;
-uniform ivec2 sizePixels;
-uniform int sampleCount;
-
-void main()
-{
-    ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(tile, region))) return;
-    ivec2 first = (origin + tile) * TILE;
-    ivec2 end = min(first + TILE, sizePixels);
-    float farthest = 0.0;
-    for (int y = first.y; y < end.y; ++y) {
-        for (int x = first.x; x < end.x; ++x) {
-            if (sampleCount == 0) {
-                farthest = max(farthest, texelFetch(singleDepth, ivec2(x,y), 0).r);
-            } else {
-                for (int i = 0; i < sampleCount; ++i)
-                    farthest = max(farthest, texelFetch(multiDepth, ivec2(x,y), i).r);
-            }
-        }
-    }
-    depths[tile.y * region.x + tile.x] = farthest;
-}
-)";
 }
 
-HiZ::HiZ(int width, int height, int samples, GLuint framebuffer, GLuint depth)
-    : size_(width, height), samples_(samples), framebuffer_(framebuffer), depth_(depth),
-      reduce_(ShaderCompiler::compile({}, {}, "Hi-Z depth reduction", {}, computeSource))
+HiZ::HiZ(int width, int height, std::unique_ptr<DepthSource> source)
+    : size_(width, height), source_(std::move(source))
 {
     auto size = (size_ + (tileSize - 1)) / tileSize;
     readback_.resize(size.x * size.y);
-    tiles_.upload(nullptr, readback_.size() * sizeof(float));
     for (;;) {
         levels_.push_back({size, std::vector<float>(size.x * size.y, 1.0f)});
         if (size == glm::ivec2(1)) break;
@@ -71,14 +34,7 @@ void HiZ::select(HiZ* hierarchy) noexcept
 
 HiZ* HiZ::current()
 {
-    if (!selected || !glIsEnabled(GL_DEPTH_TEST)) return nullptr;
-    GLint framebuffer = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
-    if (static_cast<GLuint>(framebuffer) != selected->framebuffer_) return nullptr;
-    // Line rasterization can extend past the projected triangle bounds.
-    GLint polygonMode[2]{};
-    glGetIntegerv(GL_POLYGON_MODE, polygonMode);
-    return polygonMode[0] == GL_FILL ? selected : nullptr;
+    return selected && selected->source_->active() ? selected : nullptr;
 }
 
 void HiZ::clear()
@@ -112,9 +68,7 @@ HiZ::Bounds HiZ::project(const glm::mat4& clip, glm::vec3 center, glm::vec3 exte
 
 void HiZ::recordDraw(const Bounds& bounds)
 {
-    GLboolean writes = GL_FALSE;
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &writes);
-    if (!writes) return;
+    if (!source_->writesDepth()) return;
     if (!dirty_) {
         pending_ = bounds;
         dirty_ = true;
@@ -172,34 +126,7 @@ bool HiZ::covered(const Bounds& bounds) const
 void HiZ::refresh()
 {
     const auto region = pending_.high - pending_.low + 1;
-    const auto& program = *reduce_.state_;
-    const auto origin = program.location("origin");
-    const auto extent = program.location("region");
-    const auto size = program.location("sizePixels");
-    const auto samples = program.location("sampleCount");
-    const GLenum target = samples_ ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D;
-    const GLuint unit = samples_ ? 1 : 0;
-    ScopedStorageBinding binding(1, tiles_.name());
-    GLint previous = 0, active = 0, texture = 0, sampler = 0;
-    glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    glActiveTexture(GL_TEXTURE0 + unit);
-    glGetIntegerv(samples_ ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_2D, &texture);
-    glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
-    glBindSampler(unit, 0);
-    glBindTexture(target, depth_);
-    glUseProgram(program.program);
-    glUniform2i(origin, pending_.low.x, pending_.low.y);
-    glUniform2i(extent, region.x, region.y);
-    glUniform2i(size, size_.x, size_.y);
-    glUniform1i(samples, samples_);
-    glDispatchCompute((region.x + 7) / 8, (region.y + 7) / 8, 1);
-    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, region.x * region.y * sizeof(float), readback_.data());
-    glUseProgram(glIsProgram(previous) ? previous : 0);
-    glBindTexture(target, texture);
-    glBindSampler(unit, sampler);
-    glActiveTexture(active);
+    source_->read(pending_.low, region, readback_.data());
 
     // Only the touched rectangle and its ancestors need updating.
     auto low = pending_.low;

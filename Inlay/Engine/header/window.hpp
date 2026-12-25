@@ -8,7 +8,7 @@
 
 class EventBus;
 
-// Supported mutable window options. OpenGL is always enabled internally.
+// Supported mutable window options. The backend supplies graphics flags internally.
 enum class WindowFlags : std::uint32_t {
     None = 0,
     Resizable = 1 << 0,
@@ -33,7 +33,7 @@ inline WindowFlags& operator|=(WindowFlags& a, WindowFlags b) noexcept { return 
 inline WindowFlags& operator&=(WindowFlags& a, WindowFlags b) noexcept { return a = a & b; }
 
 // All Window/Renderer operations belong on the main thread. Windows use one
-// common GL context, so any Renderer can be drawn in any live Window.
+// common graphics context, so any Renderer can be drawn in any live Window.
 /** @brief Own a window using the common rendering context. Main-thread only; declare before meshes so meshes are destroyed first. */
 class Window {
 public:

@@ -1,0 +1,7 @@
+#pragma once
+
+#include <string>
+
+namespace builtinShaders {
+inline const std::string skinCompute = R"GLSL(@skinCompute@)GLSL";
+}

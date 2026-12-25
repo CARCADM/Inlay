@@ -2,13 +2,12 @@
 #include "core.hpp"
 #include "private/occlusion.hpp"
 #include "private/shaderState.hpp"
-#include "private/storageBuffer.hpp"
+#include "private/backend.hpp"
 #include "util.hpp"
 #include "windowpresentation.hpp"
-#include <glad/gl.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
+#include <optional>
 #include <cmath>
 #include <limits>
 #include <list>
@@ -26,19 +25,11 @@ Skybox skySettings;
 std::unique_ptr<Renderer> skyMesh;
 std::uint64_t nextGeometryId = 1;
 
-// Mirrors SceneLight in the std430 block. Each member starts on a 16-byte boundary.
-struct alignas(16) LightRecord {
-    glm::vec4 positionType;
-    glm::vec4 directionRange;
-    glm::vec4 colorIntensity;
-    glm::vec4 spotCosines;
-    glm::vec4 shadowSettings{0};
-    glm::mat4 shadowMatrix{1};
-};
-static_assert(sizeof(LightRecord) == 144 && offsetof(LightRecord, shadowMatrix) == 80);
+using graphics::LightRecord;
+using graphics::Vertex;
 
 struct LightBuffer {
-    StorageBuffer gpu;
+    graphics::Handle<graphics::LightBuffer> gpu;
     std::vector<LightRecord> records;
     std::vector<LightRecord> pending;
 };
@@ -56,8 +47,6 @@ DrawBuffer& drawBuffer()
     static DrawBuffer buffer;
     return buffer;
 }
-
-struct Vertex { glm::vec3 position; glm::vec3 normal; Vector2 uv; };
 
 const Vector2* checkedTexCoords(const std::vector<Vector2>& coords, std::size_t count)
 {
@@ -105,16 +94,12 @@ struct Mesh {
 
 // The heap allocation keeps the LRU entry stable when a Renderer moves into a scene.
 struct Renderer::Geometry {
-    struct Buffers {
-        GLuint vao = 0, vbo = 0, ebo = 0;
-
-        ~Buffers()
-        {
-            if (vao) glDeleteVertexArrays(1, &vao);
-            if (ebo) glDeleteBuffers(1, &ebo);
-            if (vbo) glDeleteBuffers(1, &vbo);
-        }
+    struct Bounds {
+        glm::vec3 low{std::numeric_limits<float>::max()};
+        glm::vec3 high{std::numeric_limits<float>::lowest()};
     };
+    std::vector<Bounds> jointBounds;
+    std::vector<Influence> influences;
 
     struct Pool {
         std::uint64_t budget = 0;
@@ -137,10 +122,7 @@ struct Renderer::Geometry {
 
     std::vector<Vertex> vertices;
     std::vector<unsigned int> indices;
-    glm::vec3 halfExtent{0};
-    bool frustumCulling = true;
     static constexpr std::size_t unregistered = std::numeric_limits<std::size_t>::max();
-    std::size_t drawIndex = unregistered;
 
     // Leave holes on removal. Pack survivors in registration order before a draw
     // or when holes fill half the registry, so churn without rendering stays bounded.
@@ -150,21 +132,24 @@ struct Renderer::Geometry {
         std::size_t next = 0;
         for (const auto* mesh : buffer.meshes) {
             if (!mesh) continue;
-            mesh->geometry_->drawIndex = next;
+            mesh->drawIndex_ = next;
             buffer.meshes[next++] = mesh;
         }
         buffer.meshes.resize(next);
         buffer.removed = 0;
     }
 
-    std::unique_ptr<Buffers> buffers;
+    graphics::Handle<graphics::Geometry> buffers;
     std::list<Geometry*>::iterator position;
 
     ~Geometry() { release(); }
 
     std::uint64_t bytes() const noexcept
     {
-        return vertices.size() * sizeof(Vertex) + indices.size() * sizeof(unsigned int);
+        const auto vertexBytes = vertices.size() * sizeof(Vertex);
+        const auto skinBytes = influences.empty() ? 0 : vertexBytes +
+            influences.size() * sizeof(Influence) + jointBounds.size() * sizeof(glm::mat4);
+        return vertexBytes + indices.size() * sizeof(unsigned int) + skinBytes;
     }
 
     bool release() noexcept
@@ -184,7 +169,7 @@ struct Renderer::Geometry {
             state.resident.splice(state.resident.end(), state.resident, position);
             return;
         }
-        if (!glad_glGenBuffers || !glGetString(GL_VERSION))
+        if (!graphics::device().available())
             throw std::logic_error("Create a Window before loading geometry");
         if (state.budget && bytes() > state.budget - state.used) {
             throw std::runtime_error("Geometry budget exceeded: need " + std::to_string(bytes()) +
@@ -192,56 +177,60 @@ struct Renderer::Geometry {
                 ". Unload meshes or raise the geometry budget.");
         }
 
-        auto pending = std::make_unique<Buffers>();
-        glGenVertexArrays(1, &pending->vao);
-        glGenBuffers(1, &pending->vbo);
-        glGenBuffers(1, &pending->ebo);
-        if (!pending->vao || !pending->vbo || !pending->ebo)
-            throw std::runtime_error("Could not allocate mesh buffers");
-
-        GLint previousArray = 0, previousBuffer = 0;
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousArray);
-        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
-        glBindVertexArray(pending->vao);
-        glBindBuffer(GL_ARRAY_BUFFER, pending->vbo);
-        const auto vertexBytes = vertices.size() * sizeof(Vertex);
-        glBufferData(GL_ARRAY_BUFFER, vertexBytes, vertices.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, pending->ebo);
-        const auto indexBytes = indices.size() * sizeof(unsigned int);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexBytes, indices.data(), GL_STATIC_DRAW);
-
-        GLint uploadedVertices = 0, uploadedIndices = 0;
-        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &uploadedVertices);
-        glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &uploadedIndices);
-        const auto attribute = [](GLuint slot, GLint components, std::size_t offset) {
-            glVertexAttribPointer(slot, components, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-                                  reinterpret_cast<void*>(offset));
-            glEnableVertexAttribArray(slot);
-        };
-        attribute(0, 3, offsetof(Vertex, position));
-        attribute(1, 3, offsetof(Vertex, normal));
-        attribute(2, 2, offsetof(Vertex, uv));
-        glBindVertexArray(previousArray);
-        glBindBuffer(GL_ARRAY_BUFFER, previousBuffer);
-        if (uploadedVertices != static_cast<GLint>(vertexBytes) || uploadedIndices != static_cast<GLint>(indexBytes))
-            throw std::runtime_error("Could not upload mesh vertices and indices");
-
+        auto pending = graphics::device().uploadGeometry(vertices, indices, influences, jointBounds.size());
         position = state.resident.insert(state.resident.end(), this);
         buffers = std::move(pending);
         state.used += bytes();
         windowPresentation::setGeometryCleanup(shutdown);
     }
-
-    void draw() const
-    {
-        glBindVertexArray(buffers->vao);
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-    }
 };
+
+void Renderer::attachWeights(std::vector<Influence> influences, unsigned jointCount)
+{
+    auto& data = *geometry_;
+    data.release();
+    data.influences = std::move(influences);
+    data.jointBounds.resize(jointCount);
+    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+        const auto& influence = data.influences[i];
+        for (int k = 0; k < 4; ++k) {
+            if (influence.weights[k] <= 0) continue;
+            auto& box = data.jointBounds.at(influence.joints[k]);
+            box.low = glm::min(box.low, data.vertices[i].position);
+            box.high = glm::max(box.high, data.vertices[i].position);
+        }
+    }
+    data.ensureResident();
+}
+
+void Renderer::setPalette(std::vector<glm::mat4> palette)
+{
+    if (geometry_->jointBounds.empty() || palette == palette_) return;
+    if (palette.size() != geometry_->jointBounds.size())
+        throw std::logic_error("Skin and bone count disagree");
+
+    // Positive normalized weights keep each blended point inside the union's AABB.
+    Geometry::Bounds total;
+    for (std::size_t i = 0; i < palette.size(); ++i) {
+        const auto& box = geometry_->jointBounds[i];
+        if (box.low.x > box.high.x) continue;
+        const auto& m = palette[i];
+        const auto center = glm::vec3(m * glm::vec4((box.low + box.high) * 0.5f, 1));
+        const auto h = (box.high - box.low) * 0.5f;
+        const glm::vec3 extent = glm::abs(glm::vec3(m[0])) * h.x +
+            glm::abs(glm::vec3(m[1])) * h.y + glm::abs(glm::vec3(m[2])) * h.z;
+        total.low = glm::min(total.low, center - extent);
+        total.high = glm::max(total.high, center + extent);
+    }
+    localCenter_ = (total.low + total.high) * 0.5f;
+    halfExtent_ = glm::max(total.high - localCenter_, localCenter_ - total.low);
+    palette_ = std::move(palette);
+    geometryId_ = nextGeometryId++; // Invalidate cached shadow depth as well.
+}
 
 void GPUResourceManager::setGeometryBudget(std::uint64_t bytes)
 {
-    if (!glad_glGetString || !glGetString(GL_VERSION))
+    if (!graphics::device().available())
         throw std::logic_error("Create a Window before setting the geometry budget");
     auto& state = Renderer::Geometry::pool();
     if (bytes && bytes < state.used)
@@ -451,8 +440,8 @@ Renderer::Renderer(const glm::vec3* points, std::size_t pointCount,
 
     localCenter_ = low * 0.5f + high * 0.5f;
     resetMaterial();
-    geometry_ = std::make_unique<Geometry>();
-    geometry_->halfExtent = glm::max(high - localCenter_, localCenter_ - low);
+    geometry_ = std::make_shared<Geometry>();
+    halfExtent_ = glm::max(high - localCenter_, localCenter_ - low);
     geometry_->vertices = std::move(vertices);
     geometry_->indices.assign(indices, indices + indexCount);
     geometry_->ensureResident();
@@ -484,7 +473,7 @@ void Renderer::setDrawBufferScene(const SceneLighting* scene) noexcept
 }
 
 namespace {
-// Project the local box onto each OpenGL clip plane. Keeping the test homogeneous
+// Project the local box onto each Inlay clip plane. Keeping the test homogeneous
 // handles boxes crossing the eye plane and avoids perspective division.
 bool intersectsFrustum(const glm::mat4& clipFromLocal, const glm::vec3& center, const glm::vec3& halfExtent)
 {
@@ -507,23 +496,27 @@ bool intersectsFrustum(const glm::mat4& clipFromLocal, const glm::vec3& center, 
 void Renderer::setFrustumCulling(bool enabled)
 {
     if (!geometry_) throw std::logic_error("Cannot configure a moved-from Renderer");
-    geometry_->frustumCulling = enabled;
+    frustumCulling_ = enabled;
 }
 
 bool Renderer::visibleIn(const glm::mat4& viewProjection) const
 {
     if (!geometry_) throw std::logic_error("Cannot draw a moved-from Renderer");
-    return !geometry_->frustumCulling ||
-           intersectsFrustum(viewProjection * transform.matrix(), localCenter_, geometry_->halfExtent);
+    return !frustumCulling_ ||
+           intersectsFrustum(viewProjection * transform.matrix(), localCenter_, halfExtent_);
 }
 
 bool Renderer::usesBlending(bool refresh) const
 {
     if (material.alphaCutoff > 0) return false;
     if (material.opacity < 1) return true;
+    if (material.ignoreTextureAlpha) return false;
     const auto& shader = material.shader.state_;
-    return ((!shader || shader->location("surfaceTexture") >= 0) && material.texture2D.image.hasTransparency(refresh)) ||
-           ((!shader || shader->location("surfaceCubemap") >= 0) && material.cubemap.image.hasTransparency(refresh));
+    const auto samples = [&](bool cube) {
+        return !shader || graphics::device().samplesSurface(*shader->program, cube);
+    };
+    return (samples(false) && material.texture2D.image.hasTransparency(refresh)) ||
+           (samples(true) && material.cubemap.image.hasTransparency(refresh));
 }
 
 bool Renderer::castsShadow() const
@@ -531,6 +524,7 @@ bool Renderer::castsShadow() const
     if (type_ != RenderType::ThreeD || !material.castShadows) return false;
     if (material.alphaCutoff > 0) return material.opacity >= material.alphaCutoff;
     // Opaque depth draws need only the last known alpha classification, never the color maps.
+    if (material.ignoreTextureAlpha) return material.opacity >= 1.0f;
     return material.opacity >= 1.0f && !material.texture2D.image.hasTransparency(false) &&
            !material.cubemap.image.hasTransparency(false);
 }
@@ -567,7 +561,7 @@ void Renderer::drawRegistered()
         if (!mesh->usesBlending(!hierarchy)) {
             if (frontToBack) {
                 const auto bounds = hierarchy->project(viewProjection * mesh->transform.matrix(),
-                                                       mesh->localCenter_, mesh->geometry_->halfExtent);
+                                                       mesh->localCenter_, mesh->halfExtent_);
                 opaque.push_back({mesh, bounds.nearest});
             } else {
                 ordered.push_back(mesh);
@@ -608,19 +602,19 @@ bool Renderer::RegisterRenderable(const Renderer& renderable)
 {
     if (!renderable.geometry_) throw std::logic_error("Cannot register a moved-from Renderer");
     auto& meshes = drawBuffer().meshes;
-    if (renderable.geometry_->drawIndex != Geometry::unregistered) return false;
+    if (renderable.drawIndex_ != Geometry::unregistered) return false;
     meshes.push_back(&renderable);
-    renderable.geometry_->drawIndex = meshes.size() - 1;
+    renderable.drawIndex_ = meshes.size() - 1;
     if (meshes.size() == 1) windowPresentation::setBeforeSwap(drawRegistered);
     return true;
 }
 
 bool Renderer::RemoveRenderable(const Renderer& renderable) noexcept
 {
-    if (!renderable.geometry_ || renderable.geometry_->drawIndex == Geometry::unregistered) return false;
+    if (!renderable.geometry_ || renderable.drawIndex_ == Geometry::unregistered) return false;
     auto& buffer = drawBuffer();
-    buffer.meshes[renderable.geometry_->drawIndex] = nullptr;
-    renderable.geometry_->drawIndex = Geometry::unregistered;
+    buffer.meshes[renderable.drawIndex_] = nullptr;
+    renderable.drawIndex_ = Geometry::unregistered;
     ++buffer.removed;
     if (buffer.removed * 2 >= buffer.meshes.size()) Geometry::compact(buffer);
     if (buffer.meshes.empty()) {
@@ -636,7 +630,7 @@ void Renderer::PurgeDrawBuffer() noexcept
     auto& buffer = drawBuffer();
     if (buffer.meshes.empty()) return;
     for (const auto* mesh : buffer.meshes) {
-        if (mesh) mesh->geometry_->drawIndex = Geometry::unregistered;
+        if (mesh) mesh->drawIndex_ = Geometry::unregistered;
     }
     buffer.meshes.clear();
     buffer.removed = 0;
@@ -658,12 +652,15 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept
         RemoveRenderable(*this);
         RemoveRenderable(other);
         geometry_ = std::move(other.geometry_);
+        frustumCulling_ = other.frustumCulling_;
         transform = other.transform;
         uvRegion = other.uvRegion;
         material = std::move(other.material);
         lighting = other.lighting;
         type_ = other.type_;
         localCenter_ = other.localCenter_;
+        halfExtent_ = other.halfExtent_;
+        palette_ = std::move(other.palette_);
         geometryId_ = std::exchange(other.geometryId_, 0);
     }
     return *this;
@@ -726,29 +723,6 @@ bool validColor(const glm::vec3& color)
         && color.x >= 0 && color.y >= 0 && color.z >= 0;
 }
 
-// Always fill the background without touching depth, even in wireframe mode.
-class ScopedSkyboxState {
-public:
-    ScopedSkyboxState()
-    {
-        GraphicsSettings settings;
-        settings.depthTest = false;
-        settings.depthWrite = false;
-        Core::setGraphicsSettings(settings);
-        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
-    }
-
-    ~ScopedSkyboxState()
-    {
-        if (!seamless_) glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
-        Core::setGraphicsSettings(previous_);
-    }
-
-private:
-    GraphicsSettings previous_ = Core::graphicsSettings();
-    bool seamless_ = glIsEnabled(GL_TEXTURE_CUBE_MAP_SEAMLESS);
-};
-
 void drawSkybox()
 {
     if (!skySettings.enabled || !activeViewer || activeViewer->projection[3][3] != 0.0f) return;
@@ -758,7 +732,6 @@ void drawSkybox()
     orientation.rotation = activeViewer->transform.rotation;
     auto projection = activeViewer->projection;
     for (int column = 0; column < 4; ++column) projection[column][2] = 0.0f;
-    const ScopedSkyboxState state;
     skyMesh->draw(projection * glm::transpose(orientation.matrix()), glm::vec3(0));
 }
 }
@@ -826,86 +799,6 @@ void validateSurface(const Material& material, const Lighting& lighting, const U
         !std::isfinite(region.scale.x) || !std::isfinite(region.scale.y))
         throw std::invalid_argument("UV region offset and scale must be finite");
 }
-
-// A transparent draw must leave the caller's blending and depth-write choices intact.
-class ScopedTransparency {
-public:
-    explicit ScopedTransparency(bool transparent) : active(transparent)
-    {
-        if (!active) return;
-        blend = glIsEnabled(GL_BLEND);
-        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
-        glGetIntegerv(GL_BLEND_SRC_RGB, &srcRGB);
-        glGetIntegerv(GL_BLEND_DST_RGB, &dstRGB);
-        glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcAlpha);
-        glGetIntegerv(GL_BLEND_DST_ALPHA, &dstAlpha);
-        glGetIntegerv(GL_BLEND_EQUATION_RGB, &equationRGB);
-        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &equationAlpha);
-
-        glEnable(GL_BLEND);
-        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);
-    }
-
-    ~ScopedTransparency()
-    {
-        if (!active) return;
-        glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
-        glBlendEquationSeparate(equationRGB, equationAlpha);
-        glDepthMask(depthMask);
-        if (!blend) glDisable(GL_BLEND);
-    }
-
-private:
-    bool active;
-    GLboolean blend, depthMask;
-    GLint srcRGB, dstRGB, srcAlpha, dstAlpha, equationRGB, equationAlpha;
-};
-
-// Keep the selected window and caller's raster settings intact through the depth pass.
-class ScopedShadowPass {
-public:
-    ScopedShadowPass()
-        : culling_(glIsEnabled(GL_CULL_FACE)), depthTest_(glIsEnabled(GL_DEPTH_TEST)),
-          scissor_(glIsEnabled(GL_SCISSOR_TEST))
-    {
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer_);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer_);
-        glGetIntegerv(GL_VIEWPORT, viewport_);
-        glGetIntegerv(GL_CURRENT_PROGRAM, &program_);
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao_);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &texture_);
-        glGetIntegerv(GL_POLYGON_MODE, polygonMode_);
-        glGetIntegerv(GL_DEPTH_FUNC, &depthFunc_);
-        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask_);
-        glGetDoublev(GL_DEPTH_CLEAR_VALUE, &clearDepth_);
-        glGetDoublev(GL_DEPTH_RANGE, depthRange_);
-    }
-
-    ~ScopedShadowPass()
-    {
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer_);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer_);
-        glViewport(viewport_[0], viewport_[1], viewport_[2], viewport_[3]);
-        glUseProgram(program_);
-        glBindVertexArray(vao_);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, texture_);
-        glPolygonMode(GL_FRONT_AND_BACK, polygonMode_[0]);
-        glDepthFunc(depthFunc_);
-        glDepthMask(depthMask_);
-        glClearDepth(clearDepth_);
-        glDepthRange(depthRange_[0], depthRange_[1]);
-        if (culling_) glEnable(GL_CULL_FACE);
-        if (!depthTest_) glDisable(GL_DEPTH_TEST);
-        if (scissor_) glEnable(GL_SCISSOR_TEST);
-    }
-
-private:
-    GLint drawFramebuffer_, readFramebuffer_, viewport_[4], program_, vao_, texture_, polygonMode_[2], depthFunc_;
-    GLboolean culling_, depthTest_, scissor_, depthMask_;
-    GLdouble clearDepth_, depthRange_[2];
-};
 
 glm::mat4 directionalShadowProjection(const DirectionalShadowBounds& bounds, const glm::vec3& direction)
 {
@@ -1024,51 +917,6 @@ ShadowView makeShadowView(SceneLighting::LightId id, const Light& light, int lay
 }
 }
 
-// A draw can sample the same image on several units. Restore each binding on scope exit.
-class ScopedTextureBindings {
-public:
-    ScopedTextureBindings() = default;
-    ScopedTextureBindings(const ScopedTextureBindings&) = delete;
-    ScopedTextureBindings& operator=(const ScopedTextureBindings&) = delete;
-
-    void bind(GLuint unit, const TextureBinding& slot, bool cube = false)
-    {
-        if (!count_) glGetIntegerv(GL_ACTIVE_TEXTURE, &previousUnit_);
-        auto& saved = units_.at(count_);
-        ++count_;
-        saved.unit = unit;
-        saved.target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
-        glActiveTexture(GL_TEXTURE0 + unit);
-        glGetIntegerv(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &saved.image);
-        glGetIntegeri_v(GL_SAMPLER_BINDING, unit, &saved.sampler);
-        if (slot.image.valid()) slot.image.bind(unit, slot.sampling);
-        else glBindTexture(saved.target, 0);
-    }
-
-    ~ScopedTextureBindings()
-    {
-        if (!count_) return;
-        while (count_) {
-            const auto& saved = units_[--count_];
-            glActiveTexture(GL_TEXTURE0 + saved.unit);
-            glBindTexture(saved.target, saved.image);
-            glBindSampler(saved.unit, saved.sampler);
-        }
-        glActiveTexture(previousUnit_);
-    }
-
-private:
-    struct Unit {
-        GLuint unit;
-        GLenum target;
-        GLint image;
-        GLint sampler;
-    };
-    std::array<Unit, 7> units_;
-    std::size_t count_ = 0;
-    GLint previousUnit_ = GL_TEXTURE0;
-};
-
 struct DirectionalShadowMap::State {
     // Cached depth must not keep a removed caster's image alive.
     struct MaskSlot {
@@ -1083,13 +931,6 @@ struct DirectionalShadowMap::State {
             return revision == other.revision && !image.owner_before(other.image) && !other.image.owner_before(image) &&
                    x.wrapU == y.wrapU && x.wrapV == y.wrapV && x.wrapW == y.wrapW &&
                    x.minFilter == y.minFilter && x.magFilter == y.magFilter && x.mipmap == y.mipmap;
-        }
-
-        void bind(ScopedTextureBindings& images, GLuint unit, GLint presence, bool cube) const
-        {
-            auto texture = image.lock();
-            glUniform1i(presence, texture != nullptr);
-            if (texture) images.bind(unit, {Texture(std::move(texture)), sampling}, cube);
         }
     };
 
@@ -1112,44 +953,12 @@ struct DirectionalShadowMap::State {
     };
 
     Shader depthShader;
-    GLuint framebuffer = 0;
-    GLuint texture = 0;
+    graphics::Handle<graphics::ShadowMap> map;
     int resolution = 0;
     const SceneLighting* scene = nullptr;
     int layers = 0;
     std::vector<ShadowView> views;
     std::vector<Caster> casters;
-    GLuint legacyTexture = 0;
-    int legacyLayer = -1;
-
-    ~State()
-    {
-        if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
-        if (texture) glDeleteTextures(1, &texture);
-        if (legacyTexture) glDeleteTextures(1, &legacyTexture);
-    }
-
-    // Older custom shaders expect a standalone sampler2D. Only copy a layer when
-    // one of those shaders actually requests it, once per changed depth image.
-    void bindDirectionalLayer(int layer)
-    {
-        if (!legacyTexture) glGenTextures(1, &legacyTexture);
-        glBindTexture(GL_TEXTURE_2D, legacyTexture);
-        if (legacyLayer == layer) return;
-        GLint previous = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture, 0, layer);
-        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 0, 0, resolution, resolution, 0);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, previous);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-        constexpr GLfloat border[] = {1, 1, 1, 1};
-        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
-        legacyLayer = layer;
-    }
 };
 
 DirectionalShadowMap::DirectionalShadowMap() = default;
@@ -1224,11 +1033,9 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         state_.reset();
         return;
     }
-    if (!glad_glBindFramebuffer || !glGetString(GL_VERSION))
+    if (!graphics::device().available())
         throw std::logic_error("Preparing shadows requires a current Window");
-    GLint layerLimit = 0;
-    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layerLimit);
-    layerLimit = std::min(layerLimit, scene.shadowLayerBudget);
+    const int layerLimit = std::min(graphics::device().maximumShadowLayers(), scene.shadowLayerBudget);
     int layers = 0;
     std::vector<ShadowView> views;
     std::stable_sort(candidates.begin(), candidates.end(), [](const auto* a, const auto* b) {
@@ -1249,7 +1056,7 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
         return;
     }
 
-    // Keep the allocated layer numbers, but match views to SSBO records in light ID order.
+    // Keep the allocated layer numbers, but match views to light records in light ID order.
     std::sort(views.begin(), views.end(), [](const ShadowView& a, const ShadowView& b) {
         return a.id < b.id;
     });
@@ -1275,136 +1082,37 @@ void DirectionalShadowMap::prepareLights(const SceneLighting& scene, const std::
     }
 
     if (resize) {
-        GLint textureLimit = 0;
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureLimit);
-        if (resolution > textureLimit)
+        if (resolution > graphics::device().maximumImageSize(false))
             throw std::invalid_argument("Shadow resolution exceeds supported texture dimensions");
 
         auto next = std::make_unique<State>();
         next->depthShader = state_ ? state_->depthShader : ShaderCompiler::shadowDepth();
-        {
-            ScopedShadowPass restore;
-            glGenFramebuffers(1, &next->framebuffer);
-            glGenTextures(1, &next->texture);
-            if (!next->framebuffer || !next->texture)
-                throw std::runtime_error("Could not allocate scene shadow objects");
-            glBindTexture(GL_TEXTURE_2D_ARRAY, next->texture);
-            glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, resolution, resolution, layers,
-                         0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER, next->framebuffer);
-            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, next->texture, 0, 0);
-            glDrawBuffer(GL_NONE);
-            glReadBuffer(GL_NONE);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                throw std::runtime_error("Cannot allocate shadow layers. Reduce resolution or shadow light count");
-        }
+        next->map = graphics::device().createShadowMap(resolution, layers);
         next->resolution = resolution;
         next->layers = layers;
         state_ = std::move(next);
     }
 
-    ScopedShadowPass restore;
-    glBindFramebuffer(GL_FRAMEBUFFER, state_->framebuffer);
-    glViewport(0, 0, resolution, resolution);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_SCISSOR_TEST);
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    glDepthRange(0.0, 1.0);
-    glClearDepth(1.0);
-    const auto& shader = *state_->depthShader.state_;
-    glUseProgram(shader.program);
-    glUniform1i(shader.location("surfaceTexture"), 0);
-    glUniform1i(shader.location("surfaceCubemap"), 1);
-    const auto cutoffLocation = shader.location("material.alphaCutoff");
-    const auto modelLocation = shader.location("model");
-    const auto viewLocation = shader.location("viewProjection");
+    auto pass = graphics::device().beginShadows(*state_->map, *state_->depthShader.state_->program);
     for (const auto& [layer, matrix] : dirtyLayers) {
-        if (layer == state_->legacyLayer) state_->legacyLayer = -1;
-        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, state_->texture, 0, layer);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        glUniformMatrix4fv(viewLocation, 1, GL_FALSE, glm::value_ptr(matrix));
+        graphics::device().beginLayer(*pass, layer, matrix);
         for (std::size_t i = 0; i < eligible.size(); ++i) {
             auto& caster = eligible[i];
             const auto& mesh = *meshes[i];
-            if (!intersectsFrustum(matrix * caster.model, mesh.localCenter_, mesh.geometry_->halfExtent)) continue;
+            if (!intersectsFrustum(matrix * caster.model, mesh.localCenter_, mesh.halfExtent_)) continue;
             GPUResourceManager::load(mesh);
-            glUniformMatrix4fv(modelLocation, 1, GL_FALSE, glm::value_ptr(caster.model));
-            ScopedTextureBindings images;
-            glUniform1f(cutoffLocation, caster.cutoff);
-            if (caster.cutoff > 0) {
-                glUniform1f(shader.location("material.opacity"), caster.opacity);
-                caster.surface.bind(images, 0, shader.location("hasTexture2D"), false);
-                caster.cube.bind(images, 1, shader.location("hasCubemap"), true);
-                // A mask restored by this light view may have changed dimensions.
-                if (mesh.material.spriteSheet.frameCount()) {
-                    caster.uv = mesh.material.spriteSheet.region(mesh.material.texture2D.image, mesh.uvRegion);
-                }
-                glUniform2f(shader.location("uvOffset"), caster.uv.offset.x, caster.uv.offset.y);
-                glUniform2f(shader.location("uvScale"), caster.uv.scale.x, caster.uv.scale.y);
+            if (caster.cutoff > 0 && mesh.material.spriteSheet.frameCount()) {
+                // A mask reloaded by this light view may have changed dimensions.
+                GPUResourceManager::load(mesh.material.texture2D.image);
+                caster.uv = mesh.material.spriteSheet.region(mesh.material.texture2D.image, mesh.uvRegion);
             }
-            mesh.geometry_->draw();
+            const graphics::MeshDraw draw{*mesh.geometry_->buffers, mesh.palette_, mesh.geometryId_};
+            graphics::device().drawCaster(*pass, draw, mesh.material, caster.model, caster.uv);
         }
     }
     state_->casters = std::move(eligible);
     state_->views = std::move(views);
     state_->scene = &scene;
-}
-
-void Shader::State::uploadUniforms(const Renderer& mesh, const glm::mat4& viewProjection,
-                                   const glm::vec3& cameraPosition) const
-{
-    const auto model = mesh.transform.matrix();
-    const GLint normalLocation = location("normalMatrix");
-    glm::mat3 normalMatrix(1.0f);
-    if (normalLocation >= 0) {
-        // Transform has rotation and scale but no shear. Its inverse transpose
-        // is R * inverse(S). A determinant threshold rejects valid small meshes.
-        const auto scale = mesh.transform.scale.toGlm();
-        for (int axis = 0; axis < 3; ++axis) {
-            if (!scale[axis] || !std::isfinite(1.0f / scale[axis]))
-                throw std::invalid_argument("Lit mesh scale must have a finite inverse");
-            const auto rotation = glm::vec3(model[axis]) / scale[axis];
-            normalMatrix[axis] = rotation / scale[axis];
-        }
-    }
-
-    // OpenGL ignores location -1, so shaders may omit any unused inputs.
-    glUseProgram(program);
-    glUniform1i(location("linearOutput"), windowPresentation::linearColor());
-    glUniformMatrix4fv(location("model"), 1, GL_FALSE, glm::value_ptr(model));
-    glUniformMatrix4fv(location("viewProjection"), 1, GL_FALSE, glm::value_ptr(viewProjection));
-    glUniformMatrix3fv(normalLocation, 1, GL_FALSE, glm::value_ptr(normalMatrix));
-    const auto uv = mesh.material.spriteSheet.region(mesh.material.texture2D.image, mesh.uvRegion);
-    glUniform2f(location("uvOffset"), uv.offset.x, uv.offset.y);
-    glUniform2f(location("uvScale"), uv.scale.x, uv.scale.y);
-
-    const auto setVector = [&](const char* name, const glm::vec3& value) {
-        glUniform3fv(location(name), 1, glm::value_ptr(value));
-    };
-    setVector("material.baseColor", mesh.material.baseColor);
-    setVector("material.ambientColor", mesh.material.ambientColor);
-    setVector("material.diffuseColor", mesh.material.diffuseColor);
-    setVector("material.specularColor", mesh.material.specularColor);
-    glUniform1f(location("material.shininess"), mesh.material.shininess);
-    glUniform1f(location("material.opacity"), mesh.material.opacity);
-
-    glUniform1f(location("material.alphaCutoff"), mesh.material.alphaCutoff);
-    setVector("material.emissiveColor", mesh.material.emissiveColor);
-    glUniform1f(location("material.emissiveStrength"), mesh.material.emissiveStrength);
-    glUniform1f(location("material.normalScale"), mesh.material.normalScale);
-    glUniform1f(location("material.metallic"), mesh.material.metallic);
-    glUniform1f(location("material.roughness"), mesh.material.roughness);
-    glUniform1f(location("material.ambientOcclusion"), mesh.material.ambientOcclusion);
-
-    setVector("cameraPosition", cameraPosition);
-    setVector("lightDirection", mesh.lighting.direction);
-    setVector("lightColor", mesh.lighting.color);
-    setVector("lightAmbientColor", mesh.lighting.ambientColor);
 }
 
 void Renderer::draw(const glm::mat4& viewProjection, const glm::vec3& cameraPosition) const
@@ -1434,9 +1142,7 @@ void Renderer::prepareSceneLights(const SceneLighting& scene, const DirectionalS
 {
     if (!validColor(scene.ambientColor))
         throw std::invalid_argument("Scene ambient color must be finite and nonnegative");
-    GLint64 maxBytes = 0;
-    glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxBytes);
-    if (scene.size() > static_cast<std::size_t>(maxBytes) / sizeof(LightRecord))
+    if (scene.size() > graphics::device().maximumLights())
         throw std::length_error("Scene lights exceed the GPU shader storage block size");
 
     const auto* map = shadows ? shadows->state_.get() : nullptr;
@@ -1493,35 +1199,10 @@ void Renderer::prepareSceneLights(const SceneLighting& scene, const DirectionalS
     }
 
     const auto bytes = records.size() * sizeof(LightRecord);
-    if (buffer.gpu.name() && buffer.records.size() == records.size() &&
+    if (buffer.gpu && buffer.records.size() == records.size() &&
         (!bytes || std::memcmp(buffer.records.data(), records.data(), bytes) == 0)) return;
-    // Keep a valid binding even for an empty scene. The shader uses sceneLightCount.
-    const LightRecord empty{glm::vec4(0), glm::vec4(0), glm::vec4(0), glm::vec4(0)};
-    if (records.empty()) buffer.gpu.upload(&empty, sizeof(empty));
-    else buffer.gpu.upload(records.data(), bytes);
+    graphics::device().uploadLights(buffer.gpu, records);
     buffer.records.swap(records);
-}
-
-void Renderer::uploadSceneLighting(const Shader::State& shader, const SceneLighting* scene) const
-{
-    glUniform3fv(shader.location("sceneAmbientColor"), 1,
-                 glm::value_ptr(scene ? scene->ambientColor : lighting.ambientColor));
-    GLint count = scene ? static_cast<GLint>(scene->size()) : -1;
-    // GLSL 330 assets may still declare bounded light arrays.
-    if (shader.legacyLimit && count > 0) {
-        count = std::min(count, shader.legacyLimit);
-        const auto& records = drawBuffer().lightBuffers.at(scene).records;
-        std::array<glm::vec4, SceneLighting::legacyLightCount> values;
-        constexpr glm::vec4 LightRecord::*fields[] = {&LightRecord::positionType, &LightRecord::directionRange,
-                                                      &LightRecord::colorIntensity, &LightRecord::spotCosines};
-        for (std::size_t i = 0; i < shader.sceneLightArrays.size(); ++i) {
-            const GLint location = shader.sceneLightArrays[i];
-            if (location < 0) continue;
-            for (int j = 0; j < count; ++j) values[j] = records[j].*fields[i];
-            glUniform4fv(location, count, glm::value_ptr(values.front()));
-        }
-    }
-    glUniform1i(shader.location("sceneLightCount"), count);
 }
 
 void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& viewProjection,
@@ -1529,10 +1210,10 @@ void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& vie
                                 bool buffered) const
 {
     if (!buffered && !visibleIn(viewProjection)) return;
-    auto* hierarchy = geometry_->frustumCulling ? HiZ::current() : nullptr;
+    auto* hierarchy = frustumCulling_ ? HiZ::current() : nullptr;
     HiZ::Bounds bounds;
     if (hierarchy) {
-        bounds = hierarchy->project(viewProjection * transform.matrix(), localCenter_, geometry_->halfExtent);
+        bounds = hierarchy->project(viewProjection * transform.matrix(), localCenter_, halfExtent_);
         if (hierarchy->hidden(bounds)) return;
     }
     GPUResourceManager::load(*this);
@@ -1548,104 +1229,37 @@ void Renderer::drawWithLighting(const SceneLighting* scene, const glm::mat4& vie
     Shader shader = material.shader;
     if (!shader.valid())
         shader = type_ == RenderType::TwoD ? ShaderCompiler::builtin2D() : ShaderCompiler::builtin3D();
-    const auto& state = *shader.state_;
+    const auto& program = *shader.state_->program;
     // Reloads can change the grid dimensions. Resolve the image only after both
     // camera tests, before computing the UV uniforms for the first visible frame.
-    if (material.spriteSheet.frameCount() && state.location("surfaceTexture") >= 0 &&
+    if (material.spriteSheet.frameCount() && graphics::device().samplesSurface(program, false) &&
         !GPUResourceManager::isResident(surface.image))
         GPUResourceManager::load(surface.image);
     if (scene && !buffered) prepareSceneLights(*scene, shadows);
-    ScopedStorageBinding lightBinding(0, scene && state.sceneBuffer ?
-        drawBuffer().lightBuffers.at(scene).gpu.name() : 0);
-    state.uploadUniforms(*this, viewProjection, cameraPosition);
-    uploadSceneLighting(state, scene);
+    const auto checkMap = [](const TextureBinding& slot, const char* name) {
+        if (slot.image.isCubemap()) throw std::invalid_argument(std::string(name) + " requires a 2D image");
+    };
+    checkMap(material.normalMap, "normalMap");
+    checkMap(material.metallicMap, "metallicMap");
+    checkMap(material.roughnessMap, "roughnessMap");
+    checkMap(material.occlusionMap, "occlusionMap");
+    checkMap(material.emissiveMap, "emissiveMap");
 
-    // Different sampler types must use distinct units, even when one image is absent.
-    const GLint textureLocation = state.location("surfaceTexture");
-    const GLint cubeLocation = state.location("surfaceCubemap");
-    const GLint shadowLocation = state.location("directionalShadowMap");
-    const GLint layersLocation = state.location("shadowMaps");
-    const GLint settingsLocation = state.location("shadowSettings[0]");
-    const GLint matricesLocation = state.location("shadowMatrices[0]");
-    GLint shadowIndex = -1;
-    int legacyLayer = -1;
+    std::optional<graphics::SceneLights> lights;
+    if (scene) {
+        const auto& buffer = drawBuffer().lightBuffers.at(scene);
+        lights.emplace(graphics::SceneLights{*buffer.gpu, buffer.records, scene->ambientColor});
+    }
     auto* map = shadows ? shadows->state_.get() : nullptr;
     const bool receives = scene && material.receiveShadows && type_ == RenderType::ThreeD &&
                           map && map->scene == scene;
-    const bool useLayers = receives && layersLocation >= 0;
-    glUniform1i(state.location("receiveShadows"), receives);
-    if (scene && scene->size() && (shadowLocation >= 0 || settingsLocation >= 0 || matricesLocation >= 0)) {
-        const auto& records = drawBuffer().lightBuffers.at(scene).records;
-        const auto limit = state.legacyLimit ? state.legacyLimit : static_cast<int>(SceneLighting::legacyLightCount);
-        const int count = std::min(static_cast<int>(records.size()), limit);
-        std::array<glm::vec4, SceneLighting::legacyLightCount> settings;
-        std::array<glm::mat4, SceneLighting::legacyLightCount> matrices;
-        for (int i = 0; i < count; ++i) {
-            settings[i] = receives ? records[i].shadowSettings : glm::vec4(0);
-            matrices[i] = records[i].shadowMatrix;
-            if (shadowLocation >= 0 && shadowIndex < 0 && settings[i].x > 0 &&
-                scene->lights_[i].light.type == LightType::Directional) {
-                shadowIndex = i;
-                legacyLayer = static_cast<int>(settings[i].x) - 1;
-                glUniformMatrix4fv(state.location("shadowViewProjection"), 1, GL_FALSE, glm::value_ptr(matrices[i]));
-            }
-        }
-        glUniform4fv(settingsLocation, count, glm::value_ptr(settings.front()));
-        glUniformMatrix4fv(matricesLocation, count, GL_FALSE, glm::value_ptr(matrices.front()));
-    }
-    glUniform1i(state.location("shadowLightIndex"), shadowIndex);
-    glUniform1i(layersLocation, 3);
-    glUniform1i(textureLocation, 0);
-    glUniform1i(cubeLocation, 1);
-    glUniform1i(shadowLocation, 2);
-    // A custom shader may read only the presence flags, with no active sampler.
-    glUniform1i(state.location("hasTexture2D"), surface.image.valid());
-    glUniform1i(state.location("hasCubemap"), cube.image.valid());
-
-    GLint previousUnit = GL_TEXTURE0, previousShadow = 0;
-    GLint previousLayers = 0;
-    if (shadowIndex >= 0 || useLayers) glGetIntegerv(GL_ACTIVE_TEXTURE, &previousUnit);
-    ScopedTextureBindings images;
-    const auto bindMap = [&](GLuint unit, const TextureBinding& slot, const char* name, const char* presence) {
-        if (slot.image.isCubemap()) throw std::invalid_argument(std::string(name) + " requires a 2D image");
-        const GLint location = state.location(name);
-        glUniform1i(location, unit);
-        glUniform1i(state.location(presence), slot.image.valid());
-        if (location >= 0 && slot.image.valid()) images.bind(unit, slot);
-    };
-    bindMap(4, material.normalMap, "normalMap", "hasNormalMap");
-    bindMap(5, material.metallicMap, "metallicMap", "hasMetallicMap");
-    bindMap(6, material.roughnessMap, "roughnessMap", "hasRoughnessMap");
-    bindMap(7, material.occlusionMap, "occlusionMap", "hasOcclusionMap");
-    bindMap(8, material.emissiveMap, "emissiveMap", "hasEmissiveMap");
-    if (textureLocation >= 0) images.bind(0, surface);
-    if (cubeLocation >= 0) images.bind(1, cube, true);
-    if (shadowIndex >= 0) {
-        glActiveTexture(GL_TEXTURE2);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousShadow);
-        map->bindDirectionalLayer(legacyLayer);
-    }
-    if (useLayers) {
-        glActiveTexture(GL_TEXTURE3);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &previousLayers);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, map->texture);
-    }
-
-    // Every mesh uses the same winding and culling rules from Core.
-    ScopedTransparency blending(usesBlending());
-    geometry_->draw();
-    if (hierarchy) hierarchy->recordDraw(bounds);
-    glBindVertexArray(0);
-
-    if (shadowIndex >= 0) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousShadow));
-    }
-    if (useLayers) {
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(previousLayers));
-    }
-    if (shadowIndex >= 0 || useLayers) glActiveTexture(previousUnit);
+    const auto uv = material.spriteSheet.region(surface.image, uvRegion);
+    const graphics::MeshDraw draw{*geometry_->buffers, palette_, geometryId_};
+    const graphics::SurfaceDraw inputs{material, lighting, transform, uv, viewProjection,
+                                       cameraPosition, usesBlending(), this == skyMesh.get()};
+    graphics::device().drawSurface(draw, inputs, program, lights ? &*lights : nullptr,
+                          receives ? map->map.get() : nullptr);
+    if (hierarchy && !inputs.transparent) hierarchy->recordDraw(bounds);
 }
 
 Renderer Renderer::rectangle(float width, float height)

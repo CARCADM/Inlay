@@ -6,6 +6,7 @@
     <meta name="description" content="Build a native scene with the Inlay SDK and explore the C++ API.">
     <meta name="theme-color" content="#401D63">
     <title>C++ runtime · Inlay Documentation</title>
+    <link rel="icon" type="image/svg+xml" href="InlayNoText.svg">
     <link rel="stylesheet" href="style.css">
     <script src="reference.js" defer></script>
 </head>
@@ -13,7 +14,7 @@
     <a class="skip" href="#main">Skip to content</a>
     <header class="masthead">
         <div class="bar">
-            <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>Inlay <span>Docs</span></a>
+            <a class="brand" href="index.html"><img class="mark" src="InlayNoText.svg" alt="" width="22" height="26">Inlay <span>Docs</span></a>
             <nav aria-label="Main navigation"><a href="index.html">Overview</a><a href="lua.html">Lua</a><a href="cpp.html" aria-current="page">C++</a></nav>
             <a class="source" href="https://github.com/CARCADM/Inlay">GitHub <span aria-hidden="true">↗</span></a>
         </div>
@@ -25,17 +26,21 @@
             <div class="toc">
 <ul>
 <li><a href="#getting-started">Getting started</a><ul>
+<li><a href="#graphics-backend">Graphics backend</a></li>
 <li><a href="#first-scene">First scene</a></li>
 </ul>
 </li>
 <li><a href="#api-reference">API reference</a><ul>
 <li><a href="#entities-and-components">Entities and components</a></li>
+<li><a href="#scene-hierarchies">Scene hierarchies</a></li>
 <li><a href="#draw-buffer">Draw buffer</a></li>
-<li><a href="#meshes">Meshes</a><ul>
-<li><a href="#static-obj-models">Static OBJ models</a></li>
+<li><a href="#meshes">Meshes</a></li>
+<li><a href="#model-hierarchies">Model hierarchies</a><ul>
+<li><a href="#flattened-obj-models">Flattened OBJ models</a></li>
 <li><a href="#custom-triangles">Custom triangles</a></li>
 </ul>
 </li>
+<li><a href="#skeletal-animation">Skeletal animation</a></li>
 <li><a href="#materials">Materials</a></li>
 <li><a href="#physically-based-materials">Physically based materials</a></li>
 <li><a href="#textures">Textures</a><ul>
@@ -56,6 +61,7 @@
 <li><a href="#scene-shadows">Scene shadows</a></li>
 <li><a href="#shaders">Shaders</a><ul>
 <li><a href="#sisl-and-disk-caching">SiSL and disk caching</a></li>
+<li><a href="#native-dx11-shaders">Native DX11 shaders</a></li>
 <li><a href="#custom-glsl-programs">Custom GLSL programs</a></li>
 <li><a href="#shader-contract">Shader contract</a></li>
 </ul>
@@ -77,19 +83,19 @@
     </aside>
     <article class="reference">
         <header class="doc-header">
-            <span class="language">C++ development kit</span>
+            <span class="language">C++ runtime</span>
             <h1>C++ documentation</h1>
             <p>Build a native scene with the Inlay SDK and explore the C++ API.</p>
-            <a class="button" href="https://github.com/CARCADM/Inlay/releases">Get the C++ kit ↗</a>
+            <a class="button" href="https://github.com/CARCADM/Inlay/releases">Get Inlay Hub ↗</a>
         </header>
         <div class="reference-search" hidden>
             <label for="query">Find an API topic</label>
-            <input type="search" id="query" placeholder="Try shadows or setOcclusionCulling" autocomplete="off" aria-controls="matches">
+            <input type="search" id="query" placeholder="Search C++ API for..." autocomplete="off" aria-controls="matches">
             <div id="matches" hidden><p id="search-status" role="status"></p><ul></ul></div>
         </div>
         <div class="prose"><h2 id="getting-started">Getting started</h2>
-<p>Extract the whole kit on Windows x64 with an OpenGL 4.3 core driver. Open the kit in your editor and edit <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/project/main.cpp">project/main.cpp</a> and <a href="https://github.com/CARCADM/Inlay/tree/HEAD/CDevelopment/project/assets/">project/assets/</a>. You can rename the project folder and pass its new name to the build script. The C++ workflow gives you direct control of the application loop and native APIs. Lua is Inlay's primary scene-authoring workflow and ships separately in LuaDevelopment.zip.</p>
-<p>The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake 3.20 or newer and Ninja. The script uses the current x64 developer environment or discovers the toolchain with <code>vswhere</code>. Run the batch file from the extracted kit root. Give it your renamed project folder if needed.</p>
+<p>Create a <strong>C++</strong> project in <a href="https://github.com/CARCADM/Inlay/releases">Inlay Hub</a> on Windows x64. Open the workspace in VS Code and edit <code>project/main.cpp</code> and <code>project/assets/</code>. C++ gives you direct control of the application loop and native APIs. To write scenes with Lua, choose <strong>Lua</strong> when creating a project.</p>
+<p>The included SDK supplies Inlay.hpp, the import library and the engine DLL. Install Visual Studio or Build Tools with the x64 C++ toolchain, CMake 3.20 or newer and Ninja. The script uses the current x64 developer environment or discovers the toolchain with <code>vswhere</code>. Run the batch file from the workspace root. Give it your renamed project folder if needed.</p>
 <pre><code class="language-powershell">.\build.bat project
 .\build\project\Game.exe
 </code></pre>
@@ -98,6 +104,7 @@
 <pre><code class="language-text">project/
     CMakeLists.txt
     main.cpp
+    inlay.renderer
     include/
     src/
     assets/
@@ -105,6 +112,18 @@
         textures/
 </code></pre>
 <p>The starter uses the source assets during development. For distribution, copy your assets and licenses and change the asset root to a location relative to the installed game.</p>
+<h3 id="graphics-backend">Graphics backend</h3>
+<p>Choose <strong>OpenGL</strong> or <strong>DX11</strong> under <strong>Graphics backend</strong> when creating a project. To change an existing project, select its row in the Hub and use <strong>Next launch</strong>. Restart the game to apply a change. All windows in a process share one backend.</p>
+<p>The Hub and game share <code>project/inlay.renderer</code> beside <code>assets/</code>. It contains one value, <code>OpenGL</code> or <code>DX11</code>. Projects without the file use OpenGL. An invalid value stops startup with a diagnostic. Correct it in the Hub or edit the file. Saving requires write access to that folder. Press <strong>F5</strong> in the Hub to reread a change made by the game. A project created with an older runtime needs the updated kit to use DX11.</p>
+<p>OpenGL requires a 4.3 core driver. DX11 requests Direct3D feature level 11.0 and can fall back to the Windows software renderer (WARP) when hardware initialization fails. Software rendering can be considerably slower.</p>
+<p>Call <code>Assets::setRoot(GAME_ASSET_DIR)</code> before creating a window or using any graphics API, including the backend getters. The first graphics call fixes the project location for this process. With no explicit asset root, the engine looks in the working directory. For a distributed game, place <code>inlay.renderer</code> alongside the installed <code>assets/</code> folder.</p>
+<pre><code class="language-cpp">const auto active = Core::backend();
+const auto nextLaunch = Core::preferredBackend();
+// Run this when the player chooses Direct3D 11 in a settings menu.
+Core::setBackend(GraphicsBackend::DX11);
+</code></pre>
+<p>Use <code>GraphicsBackend::OpenGL</code> to switch back. Even a call before the first window saves the new choice for the next process. Invalid arguments and read or write failures raise exceptions. <code>Core::resetGraphicsSettings()</code> leaves this choice alone.</p>
+<p>For diagnostics, <code>Core::readPixels(x, y, width, height)</code> reads the selected scene before <code>present()</code> and returns bottom-up RGBA8 bytes. Supply a nonempty rectangle within the target, measured from the bottom left. This synchronous operation resolves multisampling and clamps HDR colors before the final display pass. Avoid it in a normal frame loop.</p>
 <h3 id="first-scene">First scene</h3>
 <p>This complete <code>main.cpp</code> draws a square. Save your image at <code>project/assets/textures/brick.jpg</code> first. Press <strong>F</strong> to turn it around and <strong>C</strong> to toggle culling. With culling on, the back disappears. With culling off, the back shows a mirrored image.</p>
 <pre><code class="language-cpp">#include &quot;Inlay.hpp&quot;
@@ -189,7 +208,7 @@ for (Entity id : scene.query(Component::Mesh | Component::RigidBody)) {
 </tr>
 <tr>
 <td><code>query(required)</code></td>
-<td>Return a snapshot in creation order. Omit the filter for all entities. Combine <code>Component::Transform</code>, <code>Component::Mesh</code> and <code>Component::RigidBody</code> with the bitwise OR operator.</td>
+<td>Return a snapshot in creation order. Omit the filter for all entities. Combine <code>Component::Transform</code>, <code>Component::Mesh</code>, <code>Component::RigidBody</code> and <code>Component::Animator</code> with the bitwise OR operator.</td>
 </tr>
 <tr>
 <td><code>transform(id)</code>, <code>setTransform(id, pose)</code></td>
@@ -219,6 +238,23 @@ for (Entity id : scene.query(Component::Mesh | Component::RigidBody)) {
 </table></div>
 <p>Use <code>scene.mesh(id).material</code> for surface edits. A borrowed mesh expires on removal, replacement or destruction. Keep the mesh in its store. Direct writes to its renderer transform affect drawing only and later pose updates overwrite them. Attachments use the current entity pose, overriding the incoming renderer or body transform. Set matching local dimensions on the mesh and collider.</p>
 <p>For solver commands, use <code>scene.physics().setVelocity(scene.bodyId(id), velocity)</code>. Direct world resets and replacements publish their poses immediately. Clearing the world detaches all rigid bodies, including those attached to entities. Access to a missing component throws. Component removal returns false when already absent. Check <code>alive</code> if another action may have destroyed a later query result.</p>
+<h3 id="scene-hierarchies">Scene hierarchies</h3>
+<pre><code class="language-cpp">Scene scene;
+const auto pivot = scene.create();
+const auto marker = scene.create(Renderer::cube(0.15f));
+scene.setParent(marker, pivot);
+Transform offset;
+offset.position = {0, 2, 0};
+scene.setLocalTransform(marker, offset);
+const auto children = scene.children(pivot);
+const auto local = scene.localTransform(marker);
+scene.setParent(marker); // Detach at the current world pose
+</code></pre>
+<p><code>scene.parent(id)</code> returns <code>Entity{}</code> for a root. Use <code>scene.transform(id)</code> and <code>scene.setTransform(id, pose)</code> for world space. Local and world getters borrow the stored transforms until destruction. Copy a pose before changing it.</p>
+<p>Each entity has at most one parent. Children inherit translation, quaternion rotation and component-wise scale. Parent scale applies to the local offset before rotation. Shear is unsupported. Use nonzero scale on every parent axis and respect each collider's world-scale restrictions.</p>
+<p>Reparenting keeps the world pose by default. Pass <code>false</code> as the third argument to keep the local pose instead. Destroying a parent detaches its direct children at their current world poses. Their descendants stay attached. Children are returned as a snapshot in attachment order.</p>
+<p><strong>One dynamic body per root-to-leaf path.</strong> Positive-mass siblings are fine. A dynamic ancestor and descendant are forbidden even with several empty entities between them. Cycles and conflicting reparenting, body attachments or direct solver replacements raise errors before the edit takes effect.</p>
+<p>Jolt owns dynamic world poses. Moving, rotating or scaling an ancestor or reparenting a dynamic body (even with <code>false</code>) updates the body's local transform while preserving its world pose and velocity. Explicit local or world edits on that body teleport it. After simulation or a reset, visual children and static colliders follow. Static descendants remain separate colliders, so avoid overlapping them with their dynamic parent.</p>
 <h3 id="draw-buffer">Draw buffer</h3>
 <p>Register a mesh once to draw it just before each drawable window swaps. Call <code>beginFrame()</code> to clear the window and <code>present()</code> when ready. Buffered draws follow immediate draws. Each presentation draws opaque and cutout 3D meshes first, then blended 3D meshes from far to near using the transformed center of each mesh’s bounds. Equal depths keep registration order. 2D meshes keep their original slots. For immediate rendering, submit opaque meshes first and blended meshes back to front. Intersecting translucent meshes may need to be split for accurate sorting. Set an active <code>SceneLighting</code> to use scene lights and <a href="#scene-shadows">automatic shadows</a> for buffered 3D meshes. Without a scene they use per-mesh fallback lighting.</p>
 <pre><code class="language-cpp">auto mesh = Renderer::rectangle();
@@ -265,14 +301,35 @@ Renderer::PurgeDrawBuffer();
 </tbody>
 </table></div>
 <p><code>renderType()</code> reports the original <code>RenderType::TwoD</code> or <code>RenderType::ThreeD</code> choice. Both use world transforms, projection, depth and culling. <code>render()</code> is an alias for <code>draw()</code>. A renderer can be moved but cannot be copied or drawn after being moved from.</p>
-<h4 id="static-obj-models">Static OBJ models</h4>
+<h3 id="model-hierarchies">Model hierarchies</h3>
+<p>Use <code>Scene::loadModel</code> with a current window for glTF 2.0, GLB or OBJ. Missing names return <code>Entity{}</code>.</p>
+<pre><code class="language-cpp">const Entity turbine = scene.loadModel(&quot;models/turbine.glb&quot;);
+scene.setTransform(turbine, Transform{{1, 0, -2}});
+const Entity rotor = scene.findChild(turbine, &quot;Rotor&quot;);
+if (rotor != Entity{}) {
+    auto pose = scene.localTransform(rotor);
+    pose.rotation = Math::fromEulerDegrees({0, 0, 45});
+    scene.setLocalTransform(rotor, pose);
+}
+// When finished, call scene.destroyTree(turbine).
+</code></pre>
+<p>The returned entity is an identity placement root named after the file stem. It contains the source hierarchy, including empty pivots. A single triangle mesh attaches directly to its node. Multiple primitives become separate mesh children, each with its own material. Edit a pivot in local space to move its whole branch. Loading adds no physics bodies.</p>
+<ul>
+<li><code>name(id)</code> reads a label and <code>setName(id, label)</code> changes it. Names can repeat. <code>findChild(id, label, recursive)</code> searches descendants in breadth-first order, matching case exactly. Pass <code>false</code> for immediate children only.</li>
+<li><code>destroyTree(root)</code> removes the entire current subtree, including any children added later. Detach anything you want to keep first. Ordinary <code>destroy(root)</code> preserves the children.</li>
+<li>Put the model under <code>assets/</code>. Keep external buffers, images and OBJ material files at the relative paths referenced by the asset, within the asset root. GLB and embedded PNG/JPEG images are supported. Missing required data raises an error and leaves no partial hierarchy.</li>
+<li>The lit shader uses base color, opacity, metallic and roughness factors, normal scale, emission, and available base color, normal, metallic, roughness, occlusion and emissive maps. <code>packedMetalRough</code> selects glTF blue metallic and green roughness channels. Clear it when replacing these maps with red-channel images. <code>ignoreTextureAlpha</code> controls opaque base textures. Imported wrap modes are applied.</li>
+<li>Live instances share geometry per resolved model path and mesh index. External images share by path and embedded images by model path and image index. Manual GPU unloading affects every instance using the resource. The next required draw restores it. Material edits, visibility and transforms remain independent. Release all instances before replacing files on disk.</li>
+</ul>
+<p>Use triangle models with one UV set and decomposable translation, rotation and scale. See <a href="#skeletal-animation">skeletal animation</a> for skins and clips. Morph animation, imported cameras and lights, vertex colors, additional UV sets, texture transforms, advanced material extensions and per-material double-sided rendering are outside this importer. Use uniform scale above rotated children to avoid shear. The physics playground demonstrates a turbine driven by script rotation.</p>
+<h4 id="flattened-obj-models">Flattened OBJ models</h4>
 <p>Create the model on the main thread with a current window. A standalone renderer uses <code>draw()</code> or manual registration. A scene registers an attached mesh automatically.</p>
 <pre><code class="language-cpp">Scene scene;
 const Entity crate = scene.create(Renderer::loadModel(&quot;models/crate.obj&quot;));
 scene.mesh(crate).material.baseColor = {0.8f, 0.5f, 0.2f};
 </code></pre>
 <p>Supply your own <code>assets/models/crate.obj</code> or choose any path under <code>assets/</code>. The importer preserves the source origin, coordinates and units. It combines object and group nodes into one lit 3D mesh, triangulates polygons and reads normals and the first UV set. Missing normals are generated. If the entire file lacks UVs, the renderer generates planar coordinates. In mixed files, groups without UVs use (0, 0).</p>
-<p>Apply one material and any textures through the existing mesh options. The loader ignores MTL sidecars, points and lines. Only static OBJ files are supported. Unreadable files, unsupported extensions and files without usable faces raise errors. The model has one transform and no physics by default. Attach a primitive collider through the scene API if needed.</p>
+<p>Apply one material and any textures through the existing mesh options. The loader ignores MTL sidecars, points and lines. This single-mesh loader accepts static OBJ only. Unreadable files, unsupported extensions and files without usable faces raise errors. The model has one transform and no physics by default. Attach a primitive collider through the scene API if needed.</p>
 <h4 id="custom-triangles">Custom triangles</h4>
 <p>Supply positions in local space and zero-based indices in groups of three. List each triangle counterclockwise as viewed from its front. The constructor uploads the data immediately.</p>
 <pre><code class="language-cpp">const std::vector&lt;glm::vec3&gt; points{
@@ -289,6 +346,92 @@ panel.material.texture2D.image = Texture::load2D(&quot;textures/brick.jpg&quot;)
 <li>The raw array overload takes <code>points, pointCount, indices, indexCount, normals, type, texCoords</code>. Use <code>nullptr</code> for omitted attribute arrays. Counts are numbers of elements.</li>
 <li>Generated normals average adjacent face contributions by area. Split vertices to get hard edges or separate UVs at a seam. Generated UVs use the XY bounds in 2D and the two widest axes in 3D. A flat axis maps to 0.5.</li>
 </ul>
+<h3 id="skeletal-animation">Skeletal animation</h3>
+<p>Import a glTF 2.0 or GLB file with skins or node animation. The placement root owns the Animator. <code>scene.hasAnimator(root)</code> checks for it and <code>scene.query(Component::Animator)</code> finds all animated roots. A borrowed controller expires when you destroy its root.</p>
+<pre><code class="language-cpp">// Once, with a current window
+const auto flower = scene.loadModel(&quot;models/flower.glb&quot;);
+auto&amp; player = scene.animator(flower);
+player.play(&quot;Sway&quot;);
+
+// In your frame loop
+if (Input::GetDown(KeyCode::B)) player.crossFade(&quot;Bow&quot;, 0.4f);
+scene.step(dt);
+</code></pre>
+<p>Advance once per frame. <code>scene.step(dt)</code> runs physics followed by all animators. For animation alone use <code>scene.updateAnimations(dt)</code> instead. Calling both advances playback twice. Calling <code>scene.physics().step(dt)</code> directly advances only the solver.</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>player.clips()</code></td>
+<td>Names in file order. A skin without clips returns an empty list.</td>
+</tr>
+<tr>
+<td><code>player.play(name)</code></td>
+<td>Start or restart at time zero. Clip names are case sensitive.</td>
+</tr>
+<tr>
+<td><code>player.crossFade(name, seconds)</code></td>
+<td>Blend into a new clip over real seconds. Zero switches immediately. Interrupting a transition starts from the blended pose.</td>
+</tr>
+<tr>
+<td><code>player.pause()</code></td>
+<td>Freeze playback and any transition.</td>
+</tr>
+<tr>
+<td><code>player.resume()</code></td>
+<td>Continue the selected clip.</td>
+</tr>
+<tr>
+<td><code>player.stop()</code></td>
+<td>Clear playback and restore the imported pose on animated nodes.</td>
+</tr>
+<tr>
+<td><code>player.seek(seconds)</code></td>
+<td>Sample now, clamped to the clip length. Cancels a transition and preserves pause state.</td>
+</tr>
+<tr>
+<td><code>player.setSpeed(rate)</code></td>
+<td>Nonnegative multiplier, initially 1. Zero holds the playhead. Use pause to freeze fades too.</td>
+</tr>
+<tr>
+<td><code>player.setLooping(enabled)</code></td>
+<td>Default true. When false, hold the last frame and finish playback.</td>
+</tr>
+<tr>
+<td><code>player.current()</code></td>
+<td>Current name or an empty string.</td>
+</tr>
+<tr>
+<td><code>player.time()</code></td>
+<td>Playhead in seconds.</td>
+</tr>
+<tr>
+<td><code>player.duration()</code></td>
+<td>Length of the current clip in seconds, or zero when stopped.</td>
+</tr>
+<tr>
+<td><code>player.playing()</code></td>
+<td>Whether playback is enabled.</td>
+</tr>
+<tr>
+<td><code>player.speed()</code></td>
+<td>Playback multiplier.</td>
+</tr>
+<tr>
+<td><code>player.looping()</code></td>
+<td>Whether playback repeats.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The physics playground includes <code>models/flower.glb</code>. Press <strong>B</strong> to crossfade between <code>Sway</code> and <code>Bow</code> or <strong>P</strong> to pause and resume. The stem uses blended skin weights. The petals are ordinary children of the <code>Bloom</code> joint. The release starter is empty, so supply your own file and clip names there.</p>
+<p>Controllers start stopped. Unknown clips, missing controllers, negative or nonfinite speed or time, and seeking or resuming without a selected clip raise errors. Unnamed clips receive names such as <code>Clip1</code>. Duplicate names receive numeric suffixes.</p>
+<p>Attach props to named joint entities using the hierarchy API. Keep joints and skinned meshes under their placement root and use <code>destroyTree</code> for cleanup. Removing a required joint causes a pose update error. After manual joint edits, call <code>scene.updateAnimations(0)</code> before drawing. Active playback overwrites tracked nodes. Put a dynamic character collider on the placement root so Jolt owns world motion while the skeleton animates locally.</p>
+<p><strong>Import limits.</strong> Use unique joint and animated node names, nonzero scale, and uniform scale above rotating children. The four strongest influences per vertex are normalized. STEP and LINEAR keys are supported, with shortest-path spherical interpolation for rotation. Cubic spline keys use their values without tangent interpolation. No morph targets, extracted root motion, IK or ragdolls. Custom vertex shaders receive already deformed positions and normals using the usual mesh layout.</p>
 <h3 id="materials">Materials</h3>
 <p>Assign a <code>Material</code> to change the whole surface. Change just <code>material.shader</code> to keep existing colors and textures. Copies share the underlying GPU images and programs, while individual settings remain editable.</p>
 <pre><code class="language-cpp">Material brick;
@@ -863,8 +1006,8 @@ cube.draw(scene, shadows);
 <p>The existing <code>DirectionalShadowMap</code> name and <code>prepare(scene, sunId, bounds, casters, resolution)</code> overload remain available for selecting a single directional light. DrawBuffer registrations and immediate caster lists are independent. Rebuild native applications against the matching SDK headers and DLL after changes to <code>Light</code>, <code>Material</code> and <code>Renderer</code> layouts.</p>
 <h3 id="shaders">Shaders</h3>
 <h4 id="sisl-and-disk-caching">SiSL and disk caching</h4>
-<p>Shader files must be text. Embedded null bytes in GLSL are rejected. SiSL checks literal indices against fixed bounds and rejects negative literal indices into storage buffers. For variable indices and unsized buffers, keep accesses within the bound data at runtime.</p>
-<p>Use a single asset path such as <code>shaders/surface.sisl</code> for a Simple Shader Language program. Save its stages as <code>assets/shaders/surface.vert.sisl</code> and <code>assets/shaders/surface.frag.sisl</code>. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 at runtime.</p>
+<p>Shader files must be text. Embedded null bytes are rejected. SiSL checks literal indices against fixed bounds and rejects negative literal indices into storage buffers. For variable indices and unsized buffers, keep accesses within the bound data at runtime.</p>
+<p>Use a single asset path such as <code>shaders/surface.sisl</code> for a Simple Shader Language program. Save its stages as <code>assets/shaders/surface.vert.sisl</code> and <code>assets/shaders/surface.frag.sisl</code>. The shared path is a logical name. Inlay resolves both files beneath the asset root, validates the stage interface and translates SiSL to GLSL 430 for OpenGL or HLSL for DX11 at runtime.</p>
 <p>Use <code>vec3 position</code>, <code>vec3 normal</code> and <code>vec2 texCoord</code> (or <code>uv</code>) for mesh inputs. Write <code>out vec4 clipPosition;</code>. Matching vertex outputs and fragment inputs share a name and type. Inlay supplies <code>model</code>, <code>viewProjection</code>, <code>normalMatrix</code>, <code>uvScale</code>, <code>uvOffset</code>, <code>cameraPosition</code>, <code>lightDirection</code>, <code>lightColor</code>, <code>lightAmbientColor</code> and <code>sceneAmbientColor</code>. Declare material fields directly by name, for example <code>uniform vec3 baseColor;</code> and <code>uniform float opacity;</code>. Use <code>albedo</code> or <code>surfaceTexture</code> for the base image. Other supported textures are <code>normalMap</code>, <code>metallicMap</code>, <code>roughnessMap</code>, <code>occlusionMap</code> and <code>emissiveMap</code>. Each slot uses its material sampling settings and accepts one sampler. Inlay rejects unknown uniform and texture bindings.</p>
 <p>Inlay embeds the unlit, metallic-roughness and shadow-depth SiSL shaders in the DLL. Default materials work without shader assets. Use the same bindings in custom SiSL files. Declare only the inputs you need.</p>
 <div class="table-scroll"><table>
@@ -915,7 +1058,7 @@ uniform int sceneLightCount;
 </code></pre>
 <p>Iterate with <code>for (let i = 0i; i &lt; sceneLightCount; ++i)</code>. For shadow data, check <code>receiveShadows</code> and skip a zero <code>lights[i].shadowSettings.x</code>. A positive value identifies one projected layer. A negative value identifies six consecutive faces in +X, −X, +Y, −Y, +Z, −Z order. Start at <code>int(abs(layer)) - 1i</code>. Six-face projections use light-relative coordinates rotated into the chosen face.</p>
 <p>Legacy light arrays (<code>sceneLightPositionType</code>, <code>sceneLightDirectionRange</code>, <code>sceneLightColorIntensity</code>, <code>sceneLightSpotCosines</code>, <code>shadowSettings</code> and <code>shadowMatrices</code>) support up to 16 entries. They limit the active count to the shortest active array. The legacy directional path uses <code>directionalShadowMap</code>, <code>shadowViewProjection</code> and <code>shadowLightIndex</code>. Use the storage buffer for larger scenes.</p>
-<p>Windows enables disk caching by default in <code>.shader-cache/</code> next to <code>assets/</code>. SiSL entries use the <code>.sislc</code> extension. Inlay fingerprints both stage sources, including embedded sources for built-ins. A valid hit restores the program and its bindings, skipping SiSL parsing, validation, translation and driver compilation. An edit, GPU or driver change, or damaged binary causes a rebuild. A successful rebuild replaces the previous version of that shader. The first run after this cache format upgrade recompiles older entries.</p>
+<p>Windows enables disk caching by default in <code>.shader-cache/</code> next to <code>assets/</code>. SiSL entries use the <code>.sislc</code> extension. Inlay fingerprints both stage sources, including embedded sources for built-ins. OpenGL and DX11 have separate cache entries. A hit skips SiSL parsing, validation and translation. OpenGL reuses driver-specific binaries and rebuilds on GPU or driver changes. DX11 caches compiled Shader Model 5 bytecode and creates device shaders from it. Source edits and invalid entries trigger a rebuild. A successful rebuild replaces the previous version of that shader. The first run after this cache format upgrade recompiles older entries.</p>
 <p>Inlay removes entries unused for 30 days and evicts older programs to keep the cache within 256 entries and 128 MiB. Locked files may delay cleanup. The switch controls disk reads, writes and cleanup for subsequent loads and reloads across the process. Live program sharing still applies. You can delete the folder with the application closed.</p>
 <p>After creating a window, assign the sample to a mesh.</p>
 <pre><code class="language-cpp">Shader::setCacheEnabled(false); // Optional. Omit to use the disk cache.
@@ -924,6 +1067,25 @@ mesh.material.shader = shader;
 mesh.material.texture2D.image = Texture::load2D(&quot;TextTexture.jpg&quot;);
 bool enabled = Shader::cacheEnabled();
 bool restored = shader.loadedFromCache();
+</code></pre>
+<h4 id="native-dx11-shaders">Native DX11 shaders</h4>
+<p>Use paired <code>.vert.sisl</code> and <code>.frag.sisl</code> files for portable graphics shaders. Inlay translates them for the active backend. For native shaders, keep the same stage markers and load the usual path. On DX11, loading <code>shaders/surface.inlay</code> looks for <code>shaders/surface.dx11.inlay</code> first, then treats <code>surface.inlay</code> as HLSL. OpenGL reads the GLSL file. Include both files in the game if you use both backends. Inlay cannot convert arbitrary GLSL into HLSL.</p>
+<ul>
+<li>Each HLSL section has a <code>main</code> entry point targeting Shader Model 5. Use <code>#stage vertex</code>, optional <code>#stage geometry</code> with triangle input, and <code>#stage fragment</code> for the pixel shader.</li>
+<li>Mesh input semantics are <code>float3 POSITION</code>, <code>float3 NORMAL</code> and <code>float2 TEXCOORD0</code>. Use a column-major constant buffer at <code>b0</code> per stage. Match the SiSL field names directly, including <code>baseColor</code> and <code>opacity</code>. Textures use slots <code>t0</code> through <code>t15</code>, each with its matching sampler slot. The scene buffer is a <code>StructuredBuffer</code> named <code>SceneLights</code> with the 144-byte records described above.</li>
+<li>Native HLSL must output depth in the Direct3D range. For a position <code>p</code> transformed by the engine's view-projection matrix, apply <code>p.z = 0.5 * (p.z + p.w);</code> before returning <code>SV_Position</code>. SiSL handles this conversion automatically.</li>
+<li>For compute, use only <code>#stage compute</code> with <code>RWStructuredBuffer&lt;float&gt;</code> at <code>register(u1)</code>. The group counts passed to dispatch must be between 1 and 65535 per axis. Check the input length before accessing the buffer.</li>
+</ul>
+<p>A DX11 companion for a shader that doubles each input could be saved as <code>assets/shaders/scale.dx11.inlay</code>.</p>
+<pre><code class="language-hlsl">#stage compute
+RWStructuredBuffer&lt;float&gt; values : register(u1);
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint count, stride;
+    values.GetDimensions(count, stride);
+    if (id.x &lt; count) values[id.x] *= 2.0;
+}
 </code></pre>
 <h4 id="custom-glsl-programs">Custom GLSL programs</h4>
 <pre><code class="language-cpp">ShaderCompiler shaders;
@@ -1129,7 +1291,7 @@ const Vector2 motion = Input::GetMouseDelta(id);
 const int wheel = Input::GetMouseScroll(id);
 </code></pre>
 <ul>
-<li><code>GetDown</code> reports the press edge, <code>GetUp</code> the release edge and <code>GetPressed</code> the held state. Omit the window ID or use zero to combine windows. Keyboard codes refer to physical keys. See <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/SDK/include/event.hpp">event.hpp</a> for the complete list.</li>
+<li><code>GetDown</code> reports the press edge, <code>GetUp</code> the release edge and <code>GetPressed</code> the held state. Omit the window ID or use zero to combine windows. Keyboard codes refer to physical keys. See <a href="https://github.com/CARCADM/Inlay/blob/HEAD/Inlay/Engine/header/event.hpp">event.hpp</a> for the complete list.</li>
 <li><code>GetMouseLeftDown</code>, <code>GetMouseMiddleDown</code>, <code>GetMouseRightDown</code>, <code>GetMouseBackDown</code> and <code>GetMouseForwardDown</code> are press shortcuts. Use <code>KeyCode::MouseRight</code> and the other mouse codes with the standard queries for holds and releases.</li>
 <li><code>GetMouseDelta</code> returns summed movement since the last poll. Relative mode hides the pointer and enables continuous motion. <code>GetMouseScroll</code> gives the sign of net vertical movement, −1, 0 or +1. Read <code>MouseWheel</code> events for fractional or horizontal scrolling.</li>
 </ul>
@@ -1201,7 +1363,7 @@ const bool touching = Collisions::checkAABBAgainstOBB(wall, crate);
 </tr>
 </tbody>
 </table></div>
-<p>All ten pairings have a named check in <a href="https://github.com/CARCADM/Inlay/blob/HEAD/CDevelopment/SDK/include/Collisions.hpp">Collisions.hpp</a>. For mixed shapes, pass them in the order named by the function. Zero dimensions are valid, and coincident capsule endpoints describe a sphere. Checks normalize finite nonzero OBB quaternions and throw <code>std::invalid_argument</code> for nonfinite values, negative dimensions, inverted AABB bounds or a zero quaternion. The result is an overlap boolean for the supplied positions. It does not resolve contact or check motion between positions.</p>
+<p>All ten pairings have a named check in <a href="https://github.com/CARCADM/Inlay/blob/HEAD/Inlay/Physics/header/Collisions.hpp">Collisions.hpp</a>. For mixed shapes, pass them in the order named by the function. Zero dimensions are valid, and coincident capsule endpoints describe a sphere. Checks normalize finite nonzero OBB quaternions and throw <code>std::invalid_argument</code> for nonfinite values, negative dimensions, inverted AABB bounds or a zero quaternion. The result is an overlap boolean for the supplied positions. It does not resolve contact or check motion between positions.</p>
 <h3 id="colliders-and-physics-objects">Colliders and physics objects</h3>
 <p><code>Collision</code> owns one of the four primitives by value. Use <code>type()</code> to read its <code>CollisionType</code>, <code>overlaps(other)</code> for a boolean, and <code>contact(other)</code> for an optional world-space normal and penetration depth. Both methods accept transforms for the caller and the other collider, with identity defaults. The normal points in the direction the caller can move to separate, and touching produces a depth of zero.</p>
 <p>A collider's coordinates are local to its object. AABBs use translation and per-axis scale while remaining axis-aligned. Spheres, OBBs, and capsules use translation, rotation, and uniform scale. Collider scales must be finite and nonnegative. Set OBB half extents directly when you need different dimensions along different axes. A contact may choose any valid separation direction when several are equivalent.</p>

@@ -13,6 +13,8 @@
 #include <string>
 #include <utility>
 
+namespace graphics { struct Influence; }
+
 // CPU-side viewpoint. The first Viewer becomes active automatically.
 // Only one can be active globally, across all windows. Main-thread use only.
 /** @brief World-space viewpoint with persistent transform and projection. At most one Viewer is active across all windows; use on the main thread. */
@@ -142,6 +144,10 @@ struct Material {
     TextureBinding normalMap, metallicMap, roughnessMap, occlusionMap;
     /** @brief sRGB image multiplied by emissiveColor and emissiveStrength. */
     TextureBinding emissiveMap;
+    /** @brief Read metallic from blue and roughness from green for packed glTF maps. */
+    bool packedMetalRough = false;
+    /** @brief Ignore surface texture alpha for opaque imported materials. */
+    bool ignoreTextureAlpha = false;
     /** @brief Zero enables normal blending. Values in (0,1] discard lower alpha in built-in color and
      *  shadow passes and render surviving fragments as opaque. Custom shaders implement their own discard. */
     float alphaCutoff = 0.0f;
@@ -202,7 +208,7 @@ private:
 using SceneShadows = DirectionalShadowMap;
 
 /** @brief Own an indexed triangle mesh and its material. CPU geometry is retained for automatic
- *  reupload after unloading. A draw can throw if the geometry budget cannot accommodate it. Requires a current OpenGL 4.3 context; destroy before the last Window. */
+ *  reupload after unloading. A draw can throw if the geometry budget cannot accommodate it. Requires a current Window; destroy before the last Window. */
 class Renderer {
 public:
     /** @brief Upload indexed triangles. Optional normals and UVs must match the point count. Omitted attributes are generated. */
@@ -321,10 +327,19 @@ private:
                           const glm::vec3& cameraPosition, const DirectionalShadowMap* shadows = nullptr,
                           bool buffered = false) const;
     static void prepareSceneLights(const SceneLighting& scene, const DirectionalShadowMap* shadows);
-    void uploadSceneLighting(const Shader::State& shader, const SceneLighting* scene) const;
     friend class GPUResourceManager;
     struct Geometry;
-    std::unique_ptr<Geometry> geometry_;
+    friend struct ModelImporter;
+    friend class Animator;
+    using Influence = graphics::Influence;
+    void attachWeights(std::vector<Influence> influences, unsigned jointCount);
+    void setPalette(std::vector<glm::mat4> palette);
+    std::vector<glm::mat4> palette_;
+    glm::vec3 halfExtent_{0};
+    Renderer() = default;
+    std::shared_ptr<Geometry> geometry_;
+    mutable std::size_t drawIndex_ = static_cast<std::size_t>(-1);
+    bool frustumCulling_ = true;
     RenderType type_ = RenderType::ThreeD;
     glm::vec3 localCenter_{0};
     std::uint64_t geometryId_ = 0;

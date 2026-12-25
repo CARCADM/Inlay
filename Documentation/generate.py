@@ -1,10 +1,8 @@
 from pathlib import Path
 from html import escape
-from urllib.parse import quote
 import re
 
 root = Path(__file__).resolve().parent
-repository = root.parent
 origin = "https://github.com/CARCADM/Inlay"
 release = origin + "/releases"
 
@@ -22,6 +20,7 @@ def page(title, description, current, content, layout=""):
     <meta name="description" content="{escape(description, quote=True)}">
     <meta name="theme-color" content="#401D63">
     <title>{title} · Inlay Documentation</title>
+    <link rel="icon" type="image/svg+xml" href="InlayNoText.svg">
     <link rel="stylesheet" href="style.css">
     <script src="reference.js" defer></script>
 </head>
@@ -29,7 +28,7 @@ def page(title, description, current, content, layout=""):
     <a class="skip" href="#main">Skip to content</a>
     <header class="masthead">
         <div class="bar">
-            <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>Inlay <span>Docs</span></a>
+            <a class="brand" href="index.html"><img class="mark" src="InlayNoText.svg" alt="" width="22" height="26">Inlay <span>Docs</span></a>
             <nav aria-label="Main navigation">{navigation}</nav>
             <a class="source" href="{origin}">GitHub <span aria-hidden="true">↗</span></a>
         </div>
@@ -41,29 +40,29 @@ def page(title, description, current, content, layout=""):
 '''
 
 def landing():
-    return page("Overview", "Get started with the Inlay Lua and C++ development kits.", "index.html", f'''
+    return page("Overview", "Get started with Lua and C++ projects in Inlay Hub.", "index.html", f'''
     <section class="hero">
         <div>
             <h1>Inlay documentation</h1>
-            <p>Build 2D and 3D games with Inlay. Set up a development kit, run your first scene, and look up the rendering, input, and physics APIs.</p>
+            <p>Build 2D and 3D games with Inlay. Create a project with Inlay Hub, run your first scene, and look up the rendering, input, and physics APIs.</p>
             <div class="actions"><a class="button primary" href="lua.html#getting-started">Get started with Lua <span aria-hidden="true">→</span></a>
             <a class="button" href="cpp.html#getting-started">Get started with C++ <span aria-hidden="true">→</span></a></div>
         </div>
-        <div class="emblem" aria-hidden="true"><span class="mark"></span></div>
+        <div class="emblem" aria-hidden="true"><img class="mark" src="InlayNoText.svg" alt="" width="180" height="208"></div>
     </section>
     <section class="section" aria-labelledby="runtime-title">
         <h2 id="runtime-title">Development runtimes</h2>
         <div class="cards">
             <article class="card">
                 <span class="language">Lua 5.4</span>
-                <h3>Lua development kit</h3>
+                <h3>Lua runtime</h3>
                 <p>Author scenes in Inlay’s primary scripting language. The launcher manages the window and game loop, and the packager builds a distributable game.</p>
                 <a href="lua.html#getting-started">Setup and first scene <span aria-hidden="true">→</span></a>
                 <a href="lua.html#api-reference">Lua API reference <span aria-hidden="true">→</span></a>
             </article>
             <article class="card">
                 <span class="language">C++17</span>
-                <h3>C++ development kit</h3>
+                <h3>C++ runtime</h3>
                 <p>Link the native SDK and control the application loop. Create windows, manage resources, and render through the same engine used by Lua.</p>
                 <a href="cpp.html#getting-started">Setup and first scene <span aria-hidden="true">→</span></a>
                 <a href="cpp.html#api-reference">C++ API reference <span aria-hidden="true">→</span></a>
@@ -71,30 +70,23 @@ def landing():
         </div>
     </section>
     <section class="requirements">
-        <h2>Download a kit</h2>
-        <p>Both kits target Windows x64 with an OpenGL 4.3 core driver.</p>
+        <h2>Get Inlay Hub</h2>
+        <p>Choose OpenGL 4.3 or Direct3D 11 for each Windows x64 project. Both runtimes support either backend.</p>
         <a href="{release}">Browse release downloads <span aria-hidden="true">↗</span></a>
     </section>''', "overview")
 
-def runtime(kit, language, path, boundary, before):
+def runtime(guide, language, path, boundary, before):
     from markdown import Markdown
 
-    source = (repository / kit / "api.md").read_text(encoding="utf-8")
+    source = (root / guide).read_text(encoding="utf-8")
     source = re.sub(r"^# .+\n\n", "", source, count=1)
     source = source.replace("## Start a workspace\n\n", "", 1)
     if before:
         source = source.replace(before, "", 1)
     start, reference = source.split(boundary, maxsplit=1)
-    def source_link(match):
-        target = match[1]
-        if target.startswith(("#", "https://", "http://")):
-            return match[0]
-        kind = "tree" if target.endswith("/") else "blob"
-        return f"]({origin}/{kind}/HEAD/{kit}/{quote(target)})"
     if language == "C++":
         reference = "### Entities and components\n" + reference
     document = f"## Getting started\n\n{start}\n## API reference\n\n{reference}"
-    document = re.sub(r"\]\(([^)\s]+)\)", source_link, document)
     parser = Markdown(extensions=["fenced_code", "tables", "toc"])
     body = parser.convert(document)
     body = body.replace("<table>", '<div class="table-scroll"><table>').replace("</table>", "</table></div>")
@@ -112,10 +104,10 @@ def runtime(kit, language, path, boundary, before):
     </aside>
     <article class="reference">
         <header class="doc-header">
-            <span class="language">{language} development kit</span>
+            <span class="language">{language} runtime</span>
             <h1>{language} documentation</h1>
             <p>{description}</p>
-            <a class="button" href="{release}">Get the {language} kit ↗</a>
+            <a class="button" href="{release}">Get Inlay Hub ↗</a>
         </header>
         <div class="reference-search" hidden>
             <label for="query">Find an API topic</label>
@@ -129,8 +121,8 @@ def runtime(kit, language, path, boundary, before):
 def main():
     pages = {
         "index.html": landing(),
-        "lua.html": runtime("LuaDevelopment", "Lua", "lua.html", "## Lua API\n", ""),
-        "cpp.html": runtime("CDevelopment", "C++", "cpp.html", "### Entities and components\n", "## C++ API\n\n"),
+        "lua.html": runtime("lua.md", "Lua", "lua.html", "## Lua API\n", ""),
+        "cpp.html": runtime("cpp.md", "C++", "cpp.html", "### Entities and components\n", "## C++ API\n\n"),
     }
     for name, content in pages.items():
         (root / name).write_text(content, encoding="utf-8", newline="\n")

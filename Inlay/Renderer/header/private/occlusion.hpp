@@ -1,7 +1,6 @@
 #pragma once
 
-#include "private/storageBuffer.hpp"
-#include "shader.hpp"
+#include <memory>
 #include <glm/glm.hpp>
 #include <vector>
 
@@ -15,7 +14,18 @@ public:
         float nearest = 0;
     };
 
-    HiZ(int width, int height, int samples, GLuint framebuffer, GLuint depth);
+    static constexpr int tileSize = 4;
+
+    // Backend reads the maximum depth across every pixel and sample of each
+    // requested tile. Origin is bottom-left, rows tightly packed, depth in [0,1].
+    struct DepthSource {
+        virtual ~DepthSource() = default;
+        virtual bool active() const = 0;
+        virtual bool writesDepth() const = 0;
+        virtual void read(glm::ivec2 first, glm::ivec2 region, float* output) = 0;
+    };
+
+    HiZ(int width, int height, std::unique_ptr<DepthSource> source);
     ~HiZ();
     static void select(HiZ* hierarchy) noexcept;
     static HiZ* current();
@@ -35,10 +45,7 @@ private:
     void refresh();
 
     glm::ivec2 size_;
-    int samples_;
-    GLuint framebuffer_, depth_;
-    Shader reduce_;
-    StorageBuffer tiles_;
+    std::unique_ptr<DepthSource> source_;
     std::vector<float> readback_;
     std::vector<Level> levels_;
     Bounds pending_;

@@ -12,6 +12,7 @@ struct FrameTarget {
 };
 
 bool linearColor() noexcept;
+void setDeviceCleanup(void (*release)()) noexcept;
 /** @brief Release shared texture storage before the last context is destroyed. */
 void setTextureCleanup(void (*release)()) noexcept;
 /** @brief Release remaining mesh allocations before destroying the shared context. */

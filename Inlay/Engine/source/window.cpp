@@ -1,11 +1,11 @@
 #include "window.hpp"
 
 #include "event.hpp"
+#include "private/windowGraphics.hpp"
 #include "util.hpp"
 #include "windowpresentation.hpp"
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
-#include <glad/gl.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <stdexcept>
@@ -25,30 +25,30 @@ struct Window::State {
     bool frameOpen = false;
     glm::ivec2 frameSize{0};
 
-    void bindFrame() const
+    void bindFrame(bool resize = true) const
     {
         linearOutput = frameOpen && target && target->linearColor();
         if (frameOpen && target) {
             target->bind();
-            glViewport(0, 0, frameSize.x, frameSize.y);
+            windowGraphics::viewport(frameSize.x, frameSize.y);
         } else {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            windowGraphics::bindDisplay(resize);
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(handle, &width, &height);
-            glViewport(0, 0, width, height);
+            windowGraphics::viewport(width, height);
         }
     }
 };
 
 namespace {
 struct Runtime {
-    SDL_GLContext context = nullptr;
     std::vector<Window*> windows;
     bool* selectedBackground = nullptr;
     void (*background)() = nullptr;
     void (*releaseBackground)() = nullptr;
     void (*releaseTextures)() = nullptr;
     void (*releaseGeometry)() = nullptr;
+    void (*releaseDeviceState)() = nullptr;
     void (*beforeSwap)() = nullptr;
     windowPresentation::PrepareTarget prepare = nullptr;
     void (*resetPipeline)() = nullptr;
@@ -69,7 +69,7 @@ void validate(WindowFlags flags)
 }
 SDL_WindowFlags sdlFlags(WindowFlags flags)
 {
-    SDL_WindowFlags result = SDL_WINDOW_OPENGL;
+    SDL_WindowFlags result = 0;
     if (has(flags, WindowFlags::Resizable)) result |= SDL_WINDOW_RESIZABLE;
     if (has(flags, WindowFlags::Borderless)) result |= SDL_WINDOW_BORDERLESS;
     if (has(flags, WindowFlags::Hidden)) result |= SDL_WINDOW_HIDDEN;
@@ -78,16 +78,6 @@ SDL_WindowFlags sdlFlags(WindowFlags flags)
     return result;
 }
 
-void clearFrame(const glm::vec4& color)
-{
-    // The depth mask also affects clears. Restore it before drawing.
-    GLboolean depthWrite = GL_TRUE;
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthWrite);
-    if (!depthWrite) glDepthMask(GL_TRUE);
-    glClearColor(color.r, color.g, color.b, color.a);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (!depthWrite) glDepthMask(GL_FALSE);
-}
 }
 
 Window::Window(const char* title, int width, int height, WindowFlags flags)
@@ -99,44 +89,17 @@ Window::Window(const char* title, int width, int height, WindowFlags flags)
     SDL_SetMainReady();
     require(SDL_InitSubSystem(SDL_INIT_VIDEO), "SDL video initialization");
     auto& state = runtime();
-    const bool first = state.context == nullptr;
-    SDL_Window* previousWindow = SDL_GL_GetCurrentWindow();
-    SDL_GLContext previousContext = SDL_GL_GetCurrentContext();
     try {
-        // Identical pixel format/context attributes make our windows compatible.
-        require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4), "GL major version");
-        require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3), "GL minor version");
-        require(SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE), "GL profile");
-        require(SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1), "GL double buffering");
-        require(SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24), "GL depth buffer");
-        state_->handle = SDL_CreateWindow(title, width, height, sdlFlags(flags));
-        require(state_->handle != nullptr, "Window creation");
-        if (first) {
-            state.context = SDL_GL_CreateContext(state_->handle);
-            require(state.context != nullptr, "OpenGL 4.3 core context creation");
-        }
-        require(SDL_GL_MakeCurrent(state_->handle, state.context), "Selecting window");
-        if (first) {
-            if (!gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress)) || !GLAD_GL_VERSION_4_3)
-                throw std::runtime_error("Could not load OpenGL 4.3");
-            // The new context already has the other engine defaults.
-            glEnable(GL_DEPTH_TEST);
-        }
-        // Unsupported vsync is harmless; retain the driver's available mode.
-        SDL_GL_SetSwapInterval(1);
-        // Register before exposing the new background pointer. If allocation
-        // fails, the previous window still owns the selected frame.
+        // Grow the registry before selecting a new display so allocation failure
+        // cannot disturb the current window or its in-progress frame.
         state.windows.push_back(this);
-        select();
+        state_->handle = windowGraphics::create(title, width, height, sdlFlags(flags));
+        state.selectedBackground = &state_->backgroundPending;
+        // create() has already sized the display. Avoid a second allocation
+        // between attaching the window and completing construction.
+        state_->bindFrame(false);
     } catch (...) {
         if (!state.windows.empty() && state.windows.back() == this) state.windows.pop_back();
-        if (first && state.context) {
-            SDL_GL_DestroyContext(state.context);
-            state.context = nullptr;
-        }
-        if (previousContext) SDL_GL_MakeCurrent(previousWindow, previousContext);
-        if (state_->handle) SDL_DestroyWindow(state_->handle);
-        state_->handle = nullptr;
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         throw;
     }
@@ -155,21 +118,22 @@ Window::~Window()
         if (state.releaseBackground) state.releaseBackground();
         if (state.releaseTextures) state.releaseTextures();
         if (state.releaseGeometry) state.releaseGeometry();
-        SDL_GL_DestroyContext(state.context);
-        state.context = nullptr;
+        if (state.releaseDeviceState) state.releaseDeviceState();
+        windowGraphics::shutdown();
         EventBus::Reset();
         Engine::resetFrame();
-    } else if (SDL_GL_GetCurrentWindow() == state_->handle) {
+    } else if (windowGraphics::selected(state_->handle)) {
         // Keep the common context current for remaining meshes and windows,
         // even if the remaining window has been logically closed/hidden.
         const auto open = std::find_if(state.windows.begin(), state.windows.end(),
                                       [](const Window* window) { return window->isOpen(); });
         auto& remaining = *(open == state.windows.end() ? state.windows.front() : *open)->state_;
-        if (SDL_GL_MakeCurrent(remaining.handle, state.context)) {
+        if (windowGraphics::select(remaining.handle)) {
             state.selectedBackground = &remaining.backgroundPending;
-            remaining.bindFrame();
+            remaining.bindFrame(false);
         }
     }
+    windowGraphics::release(state_->handle);
     SDL_DestroyWindow(state_->handle);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -177,8 +141,7 @@ Window::~Window()
 void Window::select()
 {
     if (!open_) throw std::logic_error("Cannot select a closed Window");
-    if (SDL_GL_GetCurrentWindow() != state_->handle || SDL_GL_GetCurrentContext() != runtime().context)
-        require(SDL_GL_MakeCurrent(state_->handle, runtime().context), "Selecting window");
+    require(windowGraphics::select(state_->handle), "Selecting window");
     runtime().selectedBackground = &state_->backgroundPending;
     state_->bindFrame();
 }
@@ -249,7 +212,7 @@ bool Window::beginFrame(const glm::vec4& clearColor)
         state_->frameOpen = true;
         if (state_->target) state_->bindFrame();
     }
-    clearFrame(clearColor);
+    windowGraphics::clearFrame(clearColor);
     state_->backgroundPending = true;
     return true;
 }
@@ -263,15 +226,15 @@ void Window::present()
         if (auto draw = runtime().beforeSwap) draw();
         if (state_->frameOpen && state_->target) {
             const auto size = pixelSize();
-            glViewport(0, 0, size.x, size.y);
+            windowGraphics::viewport(size.x, size.y);
             state_->target->finish();
         }
     }
     state_->frameOpen = false;
     state_->backgroundPending = false;
     linearOutput = false;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (drawable) require(SDL_GL_SwapWindow(state_->handle), "Presenting window");
+    windowGraphics::bindDisplay();
+    if (drawable) require(windowGraphics::present(state_->handle), "Presenting window");
 }
 
 void windowPresentation::setGeometryCleanup(void (*release)()) noexcept
@@ -334,7 +297,7 @@ void Window::setRelativeMouseMode(bool enabled)
 bool Window::setVSync(bool enabled)
 {
     select();
-    return SDL_GL_SetSwapInterval(enabled ? 1 : 0);
+    return windowGraphics::setVSync(enabled);
 }
 
 bool Window::pollEvents() { return EventBus::PollEvents(); }
@@ -358,4 +321,9 @@ bool Window::processEvents()
                 if (window->id() == event.windowId) window->close();
     }
     return std::any_of(windows.begin(), windows.end(), [](Window* window) { return window->isOpen(); });
+}
+
+void windowPresentation::setDeviceCleanup(void (*release)()) noexcept
+{
+    runtime().releaseDeviceState = release;
 }

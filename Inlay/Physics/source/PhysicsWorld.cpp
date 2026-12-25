@@ -240,23 +240,46 @@ PhysicsWorld::BodyId PhysicsWorld::createBody(const PhysicsObject& object, float
     return id;
 }
 
-void PhysicsWorld::linkBody(BodyId id, Link& link, Transform& output)
+void PhysicsWorld::linkBody(BodyId id, Link& link)
 {
     auto& entry = state_->bodies.at(id);
     entry.link = &link;
-    link = {this, id, &output, link.mirror};
-    link.publish(entry.object.transform);
+    link.world = this;
+    link.id = id;
+    link.dynamic = entry.object.mass() > 0;
+}
+
+std::function<void()> PhysicsWorld::prepareStaticMove(BodyId id, const Transform& pose)
+{
+    auto& entry = state_->bodies.at(id);
+    const auto shape = PhysicsBackend::makeShape(entry.object.collider.shape_, pose);
+    if (!shape.shape) throw std::invalid_argument("Hierarchy collapses a collider");
+    const auto center = checkedCenter(pose.position, shape.centerOffset);
+    return [this, &entry, pose, shape, center] {
+        auto& bodies = state_->system.GetBodyInterface();
+        const auto activation = JPH::EActivation::DontActivate;
+        if (entry.object.transform.scale.toGlm() != pose.scale.toGlm())
+            bodies.SetShape(entry.handle, shape.shape, false, activation);
+        bodies.SetPositionAndRotation(entry.handle, center, shape.rotation, activation);
+        entry.object.transform = pose;
+        entry.centerOffset = shape.centerOffset;
+        entry.initialRotation = shape.rotation;
+    };
 }
 
 void PhysicsWorld::replaceBody(BodyId id, const PhysicsObject& object, float gravityFactor)
 {
     auto& entry = state_->bodies.at(id);
+    if (entry.link) entry.link->validate(object);
     const auto replacement = createBody(object, gravityFactor);
     auto* link = entry.link;
     entry.link = nullptr;
     std::swap(entry, state_->bodies.at(replacement));
     removeBody(replacement);
-    if (link) linkBody(id, *link, *link->output);
+    if (link) {
+        linkBody(id, *link);
+        link->publish(object.transform);
+    }
 }
 
 void PhysicsWorld::setTransform(BodyId id, const Transform& transform)
@@ -328,7 +351,8 @@ void PhysicsWorld::step(float seconds)
     const auto error = state_->system.Update(seconds, steps, &state_->scratch, &state_->jobs);
     for (const auto& pair : state_->bodies) {
         const auto& entry = pair.second;
-        if (entry.link) entry.link->publish(state_->pose(entry, state_->nativeBody(entry)));
+        if (entry.link && entry.link->dynamic)
+            entry.link->publish(state_->pose(entry, state_->nativeBody(entry)));
     }
     if (error != JPH::EPhysicsUpdateError::None)
         throw std::runtime_error("Physics simulation exceeded contact or body pair capacity");
